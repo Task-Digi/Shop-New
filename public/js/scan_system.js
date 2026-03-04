@@ -355,12 +355,13 @@
 
         // Update Scan-specific elements if scan_id is provided
         if (data.scan_id) {
-            // Find ALL instances of this scan row (latest, history, mobile)
-            const scanRows = document.querySelectorAll('.scan-row-' + data.scan_id);
+            // Find instances of this scan row
+            const desktopRows = document.querySelectorAll('tr.scan-row-' + data.scan_id);
+            const mobileRows = document.querySelectorAll('div.scan-row-' + data.scan_id);
             const mobileQtyVals = document.querySelectorAll('.mobile-qty-val-' + data.scan_id);
             const qtyInputs = document.querySelectorAll('.qty-input-' + data.scan_id);
 
-            scanRows.forEach(row => {
+            desktopRows.forEach(row => {
                 const qtyBadge = row.querySelector('.col-qty .badge');
                 if (qtyBadge) qtyBadge.textContent = data.units;
 
@@ -389,16 +390,18 @@
                     row.style.animation = 'slideIn 0.5s ease-out';
                 }
 
-                // Mobile list: Always prepend to the very top
-                const mobileList = document.getElementById('mobileHistoryList');
-                if (mobileList && mobileList.firstChild !== row && mobileList.contains(row)) {
-                    mobileList.prepend(row);
-                }
-
                 // CLEANUP: Remove pending/optimistic styles
                 row.classList.remove('opacity-50');
                 const actions = row.querySelector('.col-action').querySelectorAll('.invisible');
                 actions.forEach(a => a.classList.remove('invisible'));
+            });
+
+            // Handle Mobile list rows separately
+            mobileRows.forEach(row => {
+                const mobileList = document.getElementById('mobileHistoryList');
+                if (mobileList && mobileList.firstChild !== row && mobileList.contains(row)) {
+                    mobileList.prepend(row);
+                }
             });
 
             qtyInputs.forEach(input => {
