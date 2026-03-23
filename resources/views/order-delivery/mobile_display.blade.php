@@ -1,3 +1,4 @@
+@php $isLocked = $order->status === 'Completed'; @endphp
 <!DOCTYPE html>
 <html lang="en" data-bs-theme="light">
 
@@ -276,10 +277,21 @@
             font-size: 1.25rem;
             margin: 0;
         }
+
+        .report-locked .qty-btn-minimal,
+        .report-locked .qty-input-minimal,
+        .report-locked .btn-delete-action,
+        .report-locked .scan-btn,
+        .report-locked .qty-pill-minimal {
+            pointer-events: none;
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
     </style>
 </head>
 
-<body>
+@php $isLocked = $order->status === 'Completed'; @endphp
+<body class="@if($isLocked) report-locked @endif">
 
     <div class="header">
         <div class="order-id">ORDER #{{ $order->order_id }}</div>
@@ -301,8 +313,8 @@
 
     <!-- Main Input Area (Bottom) -->
     <div class="scan-controls">
-        <input type="text" id="eanInput" class="scanner-input" placeholder="SCAN EANCODE" inputmode="numeric" autocomplete="off">
-        <button class="scan-btn" onclick="processScan()">SUBMIT</button>
+        <input type="text" id="eanInput" class="scanner-input" placeholder="{{ $isLocked ? 'REPORT LOCKED' : 'SCAN EANCODE' }}" inputmode="numeric" autocomplete="off" @if($isLocked) disabled @endif>
+        <button class="scan-btn" onclick="processScan()" @if($isLocked) disabled @endif>SUBMIT</button>
     </div>
 
     <!-- Hidden elements required by scan_system.js to avoid errors -->
@@ -400,6 +412,28 @@
                     const res  = await fetch(pollUrl);
                     const data = await res.json();
                     if (!data.success) return;
+
+                    // Handle dynamic locking
+                    const isLocked = data.order_status === 'Completed';
+                    if (isLocked) {
+                        document.body.classList.add('report-locked');
+                        const input = document.getElementById('eanInput');
+                        if (input) {
+                            input.disabled = true;
+                            input.placeholder = 'REPORT LOCKED';
+                        }
+                        const btn = document.querySelector('.scan-btn');
+                        if (btn) btn.disabled = true;
+                    } else {
+                        document.body.classList.remove('report-locked');
+                        const input = document.getElementById('eanInput');
+                        if (input && input.disabled) {
+                            input.disabled = false;
+                            input.placeholder = 'SCAN EANCODE';
+                        }
+                        const btn = document.querySelector('.scan-btn');
+                        if (btn && btn.disabled) btn.disabled = false;
+                    }
 
                     if (!data.has_scan) {
                         if (_lastScanId !== null) {

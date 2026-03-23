@@ -929,12 +929,15 @@ class OrderDeliveryController extends Controller
 
         $state = $this->getProductState($latestScan->order_id, $latestScan->ean_code);
 
+        $order = OrderRecord::where('order_id', $latestScan->order_id)->first();
+
         return response()->json(array_merge([
             'success'    => true,
             'has_scan'   => true,
             'scan_id'    => $latestScan->id,
             'order_id'   => $latestScan->order_id,
             'units'      => $latestScan->units,
+            'order_status' => $order ? $order->status : 'Started',
             'updated_at' => $latestScan->updated_at ? $latestScan->updated_at->timestamp : 0,
             'timestamp'  => Carbon::parse($latestScan->scan_date_time)->format('H:i'),
         ], $state));
@@ -959,12 +962,15 @@ class OrderDeliveryController extends Controller
         }
 
         $state = $this->getProductState($orderId, $latestScan->ean_code);
+        $order = OrderRecord::where('order_id', $orderId)->first();
 
         return response()->json(array_merge([
             'success'   => true,
             'has_scan'  => true,
             'scan_id'   => $latestScan->id,
+            'order_id'  => $orderId,
             'units'     => $latestScan->units,
+            'order_status' => $order ? $order->status : 'Started',
             'timestamp' => Carbon::parse($latestScan->scan_date_time)->format('H:i'),
         ], $state));
     }
@@ -1074,5 +1080,30 @@ class OrderDeliveryController extends Controller
         } catch (\Exception $e) {
             return null;
         }
+    }
+
+    public function reopenOrder(Request $request)
+    {
+        $request->validate([
+            'order_id' => 'required|exists:order_records,order_id',
+            'password' => 'required'
+        ]);
+
+        if ($request->password !== '3535') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid password'
+            ], 403);
+        }
+
+        $order = OrderRecord::where('order_id', $request->order_id)->first();
+        $order->status = 'Started';
+        $order->save();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Order reopened successfully',
+            'status' => $order->status
+        ]);
     }
 }

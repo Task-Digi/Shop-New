@@ -15,7 +15,7 @@ use App\Http\Controllers\OrderDeliveryController;
 use App\Http\Controllers\TimesheetController;
 
 Route::get('/', function () {
-    return view('welcome');
+    return redirect()->route('saleitems.view');
 });
 
 // Timesheet Routes
@@ -104,6 +104,7 @@ Route::prefix('order-delivery')->group(function () {
     Route::post('/update-price', [OrderDeliveryController::class, 'updateProductPrice'])->name('order-delivery.update-price');
     Route::post('/delete-scan', [OrderDeliveryController::class, 'deleteScan'])->name('order-delivery.delete-scan');
     Route::post('/close', [OrderDeliveryController::class, 'closeOrder'])->name('order-delivery.close');
+    Route::post('/reopen', [OrderDeliveryController::class, 'reopenOrder'])->name('order-delivery.reopen');
     Route::post('/update-ean', [OrderDeliveryController::class, 'updateEan'])->name('order-delivery.update-ean');
     Route::get('/{orderId}/mobile', [OrderDeliveryController::class, 'mobile'])->name('order-delivery.mobile');
     Route::get('/{orderId}/sync', [OrderDeliveryController::class, 'sync'])->name('order-delivery.sync');

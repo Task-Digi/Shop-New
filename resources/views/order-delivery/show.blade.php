@@ -935,11 +935,80 @@
                 opacity: 0.7;
             }
         }
+
+        .report-locked .qty-btn,
+        .report-locked .qty-btn-minimal,
+        .report-locked .qty-input,
+        .report-locked .text-danger,
+        .report-locked .btn-add-ean {
+            pointer-events: none;
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        /* --- Reopen Modal Premium UI (Based on Screenshots) --- */
+        .reopen-swal-popup {
+            border-radius: 24px !important;
+            padding: 2.5rem 2rem !important;
+            box-shadow: 0 20px 50px rgba(0,0,0,0.15) !important;
+        }
+        .reopen-swal-title {
+            color: #1e293b !important;
+            font-weight: 800 !important;
+            font-size: 1.6rem !important;
+            margin-bottom: 0.5rem !important;
+        }
+        .reopen-swal-text {
+            color: #64748b !important;
+            font-size: 1.1rem !important;
+            font-weight: 500 !important;
+        }
+        .reopen-confirm-btn {
+            background-color: #f59e0b !important; /* Orange */
+            border-radius: 50px !important;
+            padding: 12px 40px !important;
+            font-weight: 800 !important;
+            font-size: 0.95rem !important;
+            letter-spacing: 0.5px !important;
+            text-transform: uppercase !important;
+            box-shadow: 0 4px 12px rgba(245, 158, 11, 0.3) !important;
+        }
+        .reopen-cancel-btn {
+            background-color: #f1f5f9 !important; /* Light grayish blue */
+            color: #475569 !important;
+            border-radius: 50px !important;
+            padding: 12px 40px !important;
+            font-weight: 800 !important;
+            font-size: 0.95rem !important;
+            letter-spacing: 0.5px !important;
+            text-transform: uppercase !important;
+        }
+        .reopen-success-confirm-btn {
+            background: linear-gradient(135deg, #10b981 0%, #059669 100%) !important;
+            border-radius: 12px !important;
+            padding: 14px 45px !important;
+            font-weight: 800 !important;
+            font-size: 1.1rem !important;
+            box-shadow: 0 4px 15px rgba(16, 185, 129, 0.4) !important;
+        }
+        .reopen-password-input {
+            border-radius: 12px !important;
+            border: 2px solid #e2e8f0 !important;
+            padding: 0.8rem !important;
+            font-size: 1rem !important;
+            transition: all 0.2s ease !important;
+            text-align: center !important;
+        }
+        .reopen-password-input:focus {
+            border-color: #3b82f6 !important;
+            box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.1) !important;
+        }
     </style>
 </head>
 
 <body>
     @include('layouts.nav_bar')
+    @php $isLocked = $order->status === 'Completed'; @endphp
     <div id="print-area" style="display: none;"></div>
 
     <style>
@@ -949,7 +1018,7 @@
         }
     </style>
 
-    <div class="reception-hub">
+    <div class="reception-hub @if($isLocked) report-locked @endif">
         <div class="hub-header">
             <div class="d-flex align-items-center gap-3">
                 <a href="{{ route('order-delivery.index') }}" class="btn btn-outline-secondary btn-sm rounded-circle p-2">
@@ -971,7 +1040,7 @@
                 </button>
                 <span>ORDER ID: <strong>#{{ $order->order_id }}</strong></span>
                 <span>DATE: <strong>{{ \Carbon\Carbon::parse($order->order_date)->format('d.m.Y') }}</strong></span>
-                <span>STATUS: <span class="badge bg-primary px-2">{{ $order->status }}</span></span>
+                <span>STATUS: <span class="badge @if($isLocked) bg-success @else bg-primary @endif px-2">{{ $order->status }}</span></span>
             </div>
         </div>
 
@@ -980,12 +1049,12 @@
             <div class="scanner-panel">
                 <div id="scannerInputCard" class="reception-card text-center position-relative">
                     <div class="d-flex align-items-center mb-2">
-                        <input type="text" id="eanInput" class="scanner-input" placeholder="SCAN EANCODE" inputmode="numeric" autofocus autocomplete="off">
-                        <button onclick="processScan()" class="btn btn-primary scan-submit-btn">SUBMIT</button>
+                        <input type="text" id="eanInput" class="scanner-input" placeholder="{{ $isLocked ? 'REPORT LOCKED' : 'SCAN EANCODE' }}" inputmode="numeric" @if(!$isLocked) autofocus @else disabled @endif autocomplete="off">
+                        <button onclick="processScan()" class="btn btn-primary scan-submit-btn" @if($isLocked) disabled @endif>SUBMIT</button>
                     </div>
 
                     <!-- Camera Button -->
-                    <button onclick="toggleCamera()" class="btn btn-secondary w-100 fw-bold" id="camBtn">
+                    <button onclick="toggleCamera()" class="btn btn-secondary w-100 fw-bold" id="camBtn" @if($isLocked) disabled @endif>
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="me-2">
                             <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
                             <circle cx="12" cy="13" r="4"></circle>
@@ -1008,17 +1077,27 @@
                     <div class="monitor-label mb-3">Session Closure</div>
                     <div class="mb-3">
                         <label class="monitor-label d-block mb-1">Planned Delivery</label>
-                        <input type="date" id="plannedDelivery" class="form-control border-2 fw-800" value="{{ $order->planned_delivery && $order->planned_delivery != '0001-01-01' ? $order->planned_delivery : date('Y-m-d') }}">
+                        <input type="date" id="plannedDelivery" class="form-control border-2 fw-800" value="{{ $order->planned_delivery && $order->planned_delivery != '0001-01-01' ? $order->planned_delivery : date('Y-m-d') }}" @if($isLocked) disabled @endif>
                     </div>
                     <div class="mb-3">
                         <label class="monitor-label d-block mb-1">Staff Name</label>
-                        <input type="text" id="staffName" class="form-control border-2 fw-800" value="{{ $order->staff }}" placeholder="Required">
+                        <input type="text" id="staffName" class="form-control border-2 fw-800" value="{{ $order->staff }}" placeholder="Required" @if($isLocked) disabled @endif>
                     </div>
                     <div class="mb-3">
                         <label class="monitor-label d-block mb-1">Internal Note</label>
-                        <textarea id="orderNote" class="form-control border-2 fw-800" rows="3" placeholder="Optional notes...">{{ $order->note }}</textarea>
+                        <textarea id="orderNote" class="form-control border-2 fw-800" rows="3" placeholder="Optional notes..." @if($isLocked) disabled @endif>{{ $order->note }}</textarea>
                     </div>
+                    @if(!$isLocked)
                     <button id="closeOrderBtn" class="btn btn-primary w-100 mt-2 fw-800 py-2 rounded-3">FINISH & ARCHIVE SESSION</button>
+                    @else
+                    <button onclick="reopenReport()" class="btn btn-warning w-100 mt-2 fw-800 py-2 rounded-3 d-inline-flex align-items-center justify-content-center gap-2">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                        </svg>
+                        REOPEN REPORT
+                    </button>
+                    @endif
                 </div>
             </div>
 
@@ -1300,6 +1379,7 @@
                         matchOrder: "{{ route('order-delivery.match-order') }}",
                         sync: "/order-delivery/sync/",
                         close: "{{ route('order-delivery.close') }}",
+                        reopen: "{{ route('order-delivery.reopen') }}",
                         updateEan: "{{ route('order-delivery.update-ean') }}"
                     },
                     pusher: {
@@ -1312,6 +1392,65 @@
 
                 // Initialize last scan ID
                 currentLastScanId = @json($latestScanId);
+
+                async function reopenReport() {
+                    const { value: password } = await Swal.fire({
+                        title: 'Enter Password to Reopen',
+                        input: 'password',
+                        inputPlaceholder: 'Enter password',
+                        showCancelButton: true,
+                        confirmButtonText: 'REOPEN',
+                        cancelButtonText: 'CANCEL',
+                        confirmButtonColor: '#f59e0b',
+                        cancelButtonColor: '#f1f5f9',
+                        reverseButtons: true,
+                        customClass: {
+                            popup: 'reopen-swal-popup',
+                            title: 'reopen-swal-title',
+                            confirmButton: 'reopen-confirm-btn',
+                            cancelButton: 'reopen-cancel-btn',
+                            input: 'reopen-password-input'
+                        }
+                    });
+
+                    if (password) {
+                        try {
+                            const response = await fetch(window.ScanConfig.routes.reopen, {
+                                method: 'POST',
+                                headers: {
+                                    'Content-Type': 'application/json',
+                                    'X-CSRF-TOKEN': window.ScanConfig.csrfToken
+                                },
+                                body: JSON.stringify({
+                                    order_id: window.ScanConfig.orderId,
+                                    password: password
+                                })
+                            });
+
+                            const result = await response.json();
+                            if (result.success) {
+                                Swal.fire({
+                                    title: 'REOPENED!',
+                                    text: 'The report is now editable again.',
+                                    icon: 'success',
+                                    confirmButtonText: 'OK',
+                                    customClass: {
+                                        popup: 'reopen-swal-popup',
+                                        title: 'reopen-swal-title',
+                                        htmlContainer: 'reopen-swal-text',
+                                        confirmButton: 'reopen-success-confirm-btn'
+                                    }
+                                }).then(() => {
+                                    window.location.reload();
+                                });
+                            } else {
+                                Swal.fire('Error', result.message || 'Failed to reopen report', 'error');
+                            }
+                        } catch (error) {
+                            Swal.fire('Error', 'Something went wrong', 'error');
+                        }
+                    }
+                }
             </script>
             <script src="{{ asset('js/scan_system.js') }}?v={{ time() }}"></script>
 </body>
