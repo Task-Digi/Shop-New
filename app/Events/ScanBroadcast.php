@@ -44,12 +44,22 @@ class ScanBroadcast implements ShouldBroadcastNow
     }
 
     /**
+     * Get the data to broadcast.
+     *
+     * @return array
+     */
+    public function broadcastWith()
+    {
+        return $this->data;
+    }
+
+    /**
      * The event's broadcast name.
      *
      * @return string
      */
     public function broadcastAs()
     {
-        return 'scan.updated';
+        return 'scan-event';
     }
 }

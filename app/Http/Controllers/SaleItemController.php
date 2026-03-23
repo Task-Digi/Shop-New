@@ -29,8 +29,9 @@ class SaleItemController extends Controller
             ->orderBy('date', 'desc')
             ->take(50)
             ->get();
+        $search = null;
 
-        return view('sale-items.view', compact('saleItems'));
+        return view('sale-items.view', compact('saleItems', 'search'));
     }
 
 
@@ -303,7 +304,8 @@ class SaleItemController extends Controller
     public function listall()
     {
         $saleItems = SaleData::all();
-        return view('sale-items.view', compact('saleItems'));
+        $search = null;
+        return view('sale-items.view', compact('saleItems', 'search'));
     }
 
     public function dashboardView()

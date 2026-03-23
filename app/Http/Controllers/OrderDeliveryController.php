@@ -17,23 +17,36 @@ class OrderDeliveryController extends Controller
 {
     public function index()
     {
-        $orders = OrderRecord::orderBy('updated_at', 'desc')->get();
+        $orders = OrderRecord::with(['items'])->orderBy('updated_at', 'desc')->get();
+
+        // Collect all SKUs from all orders at once to bulk-load products
+        $allSkus = $orders->flatMap(function($order) {
+            return $order->items->pluck('sku');
+        })->unique();
+        
+        $allProducts = Product::whereIn('product_id', $allSkus)->get()->groupBy('product_id');
 
         foreach ($orders as $order) {
-            // Calculate unique items and order sum
-            $orderItems = OrderItem::where('order_id', $order->order_id)->get();
+            $orderItems = $order->items;
             $order->total_unique_items = $orderItems->count();
             $order->total_quantity = $orderItems->sum('quantity');
 
-            // Enhance orders with a list of EANs for searching in the UI
             $skus = $orderItems->pluck('sku')->unique();
-            // Map SKUs to EANs if they aren't already EANs
-            $products = Product::whereIn('product_id', $skus)->get()->pluck('ean_code')->unique();
-            // Combine SKUs and EANs into a searchable string
-            $order->searchable_eans = $skus->merge($products)->filter()->unique()->implode(' ');
+            
+            // Map SKUs to EANs using the bulk-loaded products
+            $productsEans = collect();
+            foreach ($skus as $sku) {
+                if (isset($allProducts[$sku])) {
+                    $productsEans = $productsEans->merge($allProducts[$sku]->pluck('ean_code'));
+                }
+            }
+            $productsEans = $productsEans->unique();
+            
+            $order->searchable_eans = $skus->merge($productsEans)->filter()->unique()->implode(' ');
 
-            // Get unique OrderID2s (source orders)
-            $order->source_orders = $orderItems->pluck('order_id2')->filter()->unique()->implode(', ');
+            $order->source_orders = $orderItems->pluck('order_id2')->filter(function ($id) use ($order) {
+                return trim((string)$id) !== trim((string)$order->order_id);
+            })->unique()->implode(', ');
         }
 
         return view('order-delivery.index', compact('orders'));
@@ -47,33 +60,57 @@ class OrderDeliveryController extends Controller
 
         try {
             $file = $request->file('order_file');
-            $handle = fopen($file->getRealPath(), 'r');
+            $realPath = $file->getRealPath();
+            $extension = strtolower($file->getClientOriginalExtension());
+            $isCsv = in_array($extension, ['csv', 'txt']);
 
-            $firstLine = fgets($handle);
-            rewind($handle);
-            $delimiter = (strpos($firstLine, ';') !== false) ? ';' : ',';
+            if ($isCsv) {
+                $reader = new \PhpOffice\PhpSpreadsheet\Reader\Csv();
+                // Try to guess delimiter
+                $handle = fopen($realPath, 'r');
+                $firstLine = fgets($handle);
+                if ($handle) fclose($handle);
+                $delimiter = (strpos($firstLine, ';') !== false) ? ';' : ',';
+                $reader->setDelimiter($delimiter);
+                $spreadsheet = $reader->load($realPath);
+            } else {
+                $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($realPath);
+            }
 
-            $header = fgetcsv($handle, 0, $delimiter);
+            $worksheet = $spreadsheet->getActiveSheet();
+            $rows = $worksheet->toArray(null, true, true, false);
+
+            if (empty($rows) || count($rows) < 2) {
+                return back()->withErrors(['message' => 'File is empty or missing data rows']);
+            }
+
+            $header = array_shift($rows);
 
             if (!$header || count($header) < 5) {
-                if ($handle) fclose($handle);
-                return back()->withErrors(['message' => 'Invalid CSV format or delimiter not recognized']);
+                return back()->withErrors(['message' => 'Invalid file format, missing required columns, or delimiter not recognized.']);
             }
 
             $header = array_map(function ($h) {
-                return trim($h, "\xEF\xBB\xBF \t\n\r\0\x0B");
+                return trim((string)$h, "\xEF\xBB\xBF \t\n\r\0\x0B");
             }, $header);
 
             DB::beginTransaction();
             $invalidDates = ['0001-01-01', '0000-00-00', null];
 
-            while (($row = fgetcsv($handle, 0, $delimiter)) !== FALSE) {
-                if (count($row) < count($header)) continue;
+            foreach ($rows as $row) {
+                if (count($row) < count($header)) {
+                    $row = array_pad($row, count($header), null);
+                } else if (count($row) > count($header)) {
+                    $row = array_slice($row, 0, count($header));
+                }
 
                 // Convert row to UTF-8 and TRIM all values
-                $row = array_map(function ($item) {
-                    $item = mb_convert_encoding($item, 'UTF-8', 'ISO-8859-1');
-                    return trim($item, "\xEF\xBB\xBF \t\n\r\0\x0B");
+                $row = array_map(function ($item) use ($isCsv) {
+                    if ($item === null) return '';
+                    if ($isCsv) {
+                        $item = mb_convert_encoding((string)$item, 'UTF-8', 'ISO-8859-1');
+                    }
+                    return trim((string)$item, "\xEF\xBB\xBF \t\n\r\0\x0B");
                 }, $row);
 
                 $data = array_combine($header, $row);
@@ -83,22 +120,28 @@ class OrderDeliveryController extends Controller
 
                 if (empty($csvOrderId)) continue;
 
-                $currentOrderId = $request->filled('target_order_id') ? trim($request->input('target_order_id')) : $csvOrderId;
+                $isAppend = $request->filled('target_order_id');
+                $currentOrderId = $isAppend ? trim($request->input('target_order_id')) : $csvOrderId;
                 $currentOrderId2 = $csvOrderId;
+
+                // Stop duplicate file imports
+                if (!$isAppend) {
+                    // Cache the uniqueness check so we don't query db for every row
+                    if (!isset($checkedOrderIds)) {
+                        $checkedOrderIds = [];
+                    }
+                    if (!in_array($csvOrderId, $checkedOrderIds)) {
+                        if (OrderRecord::where('order_id', $csvOrderId)->exists()) {
+                            DB::rollBack();
+                            return back()->withErrors(['message' => "Order #{$csvOrderId} has already been imported! If you want to add items to it, please use the 'Append' option."]);
+                        }
+                        $checkedOrderIds[] = $csvOrderId;
+                    }
+                }
 
                 // Robust Price and SKU extraction
                 $sku = $data['StockKeepingUnit'] ?? $data['ProductNumber'] ?? $data['Varekode'] ?? $data['SKU'] ?? $data['Vare Nr'] ?? null;
                 if ($sku !== null) $sku = trim((string)$sku);
-
-                // Add protection: Don't import the same SKU in the same supplier list twice
-                $alreadyImported = OrderItem::where('order_id', $currentOrderId)
-                    ->where('order_id2', $currentOrderId2)
-                    ->where('sku', $sku)
-                    ->exists();
-
-                if ($alreadyImported) {
-                    continue; // Skip individual duplicate row instead of failing the whole file
-                }
 
                 $currentOrderDate = $this->parseDate($data['OrderDate'] ?? $data['Ordredato'] ?? null);
                 $currentPlannedDelivery = $this->parseDate($data['PlannedDelivery'] ?? $data['PlanlagtLevering'] ?? $data['Leveringsdato'] ?? null);
@@ -208,7 +251,6 @@ class OrderDeliveryController extends Controller
                 }
             }
 
-            fclose($handle);
             DB::commit();
 
             try {
@@ -223,10 +265,9 @@ class OrderDeliveryController extends Controller
 
             return back()->with('success', 'Order imported and product prices synchronized successfully');
         } catch (\Exception $e) {
-            if (isset($handle)) fclose($handle);
             DB::rollBack();
-            Log::error("Error importing CSV: " . $e->getMessage());
-            return back()->withErrors(['message' => 'Error importing CSV: ' . $e->getMessage()]);
+            Log::error("Error importing file: " . $e->getMessage());
+            return back()->withErrors(['message' => 'Error importing file: ' . $e->getMessage()]);
         }
     }
 
@@ -309,7 +350,9 @@ class OrderDeliveryController extends Controller
             $matchedOrderItems = $items->filter(function ($it) use ($key, $scan) {
                 return trim((string)$it->sku) === $key || trim((string)$it->sku) === trim((string)$scan->ean_code);
             });
-            $scan->order_id2 = $matchedOrderItems->pluck('order_id2')->filter()->unique()->implode(', ');
+            $scan->order_id2 = $matchedOrderItems->pluck('order_id2')->filter(function ($id) use ($orderId) {
+                return trim((string)$id) !== trim((string)$orderId);
+            })->unique()->implode(', ');
             $scan->your_reference = $matchedOrderItems->pluck('your_reference')->filter()->unique()->implode(', ');
             $scan->ordered_by = $matchedOrderItems->pluck('ordered_by')->filter()->unique()->implode(', ');
             $scan->order_price = $matchedOrderItems->first() ? $matchedOrderItems->first()->price : 0;
@@ -345,7 +388,9 @@ class OrderDeliveryController extends Controller
 
                 $virtualScan->product_name = $product ? $product->product_name : $firstItem->item_name;
                 $virtualScan->sku = $product ? $product->product_id : $firstItem->sku;
-                $virtualScan->order_id2 = $itemsForThisKey->pluck('order_id2')->filter()->unique()->implode(', ');
+                $virtualScan->order_id2 = $itemsForThisKey->pluck('order_id2')->filter(function ($id) use ($orderId) {
+                    return trim((string)$id) !== trim((string)$orderId);
+                })->unique()->implode(', ');
                 $virtualScan->your_reference = $itemsForThisKey->pluck('your_reference')->filter()->unique()->implode(', ');
                 $virtualScan->ordered_by = $itemsForThisKey->pluck('ordered_by')->filter()->unique()->implode(', ');
                 $virtualScan->order_price = $firstItem->price;
@@ -420,6 +465,7 @@ class OrderDeliveryController extends Controller
             broadcast(new ScanBroadcast($orderId, array_merge($state, [
                 'scan_id' => $scan->id,
                 'order_id' => $orderId,
+                'units' => $scan->units,
                 'timestamp' => Carbon::parse($scan->scan_date_time)->format('H:i')
             ])));
         } catch (\Exception $e) {
@@ -429,6 +475,7 @@ class OrderDeliveryController extends Controller
         return response()->json(array_merge([
             'success' => true,
             'scan_id' => $scan->id,
+            'units' => $scan->units,
             'timestamp' => Carbon::parse($scan->scan_date_time)->format('H:i')
         ], $state));
     }
@@ -441,7 +488,7 @@ class OrderDeliveryController extends Controller
         ]);
 
         $state = $this->getProductState($request->order_id, $request->ean_code);
-        return response()->json(array_merge(['success' => true], $state));
+        return response()->json(array_merge(['success' => true, 'units' => 1], $state));
     }
 
     public function updateUnits(Request $request)
@@ -466,6 +513,7 @@ class OrderDeliveryController extends Controller
             broadcast(new ScanBroadcast($scan->order_id, array_merge($state, [
                 'update_units' => true,
                 'scan_id' => $scan->id,
+                'order_id' => $scan->order_id,
                 'units' => $scan->units,
                 'timestamp' => Carbon::parse($scan->scan_date_time ?? Carbon::now())->format('H:i')
             ])));
@@ -500,6 +548,7 @@ class OrderDeliveryController extends Controller
             broadcast(new ScanBroadcast($scan->order_id, array_merge($state, [
                 'update_units' => true,
                 'scan_id' => $scan->id,
+                'order_id' => $scan->order_id,
                 'units' => $scan->units,
                 'timestamp' => Carbon::parse($scan->scan_date_time ?? Carbon::now())->format('H:i')
             ])));
@@ -533,6 +582,7 @@ class OrderDeliveryController extends Controller
             broadcast(new ScanBroadcast($scan->order_id, array_merge($state, [
                 'delete_scan' => true,
                 'scan_id' => $scan->id,
+                'order_id' => $scan->order_id,
                 'ean_code' => $scan->ean_code
             ])));
         } catch (\Exception $e) {
@@ -613,6 +663,7 @@ class OrderDeliveryController extends Controller
             broadcast(new ScanBroadcast($orderId, array_merge($state, [
                 'update_units' => true,
                 'scan_id' => $scan->id,
+                'order_id' => $orderId,
                 'units' => $scan->units,
                 'timestamp' => Carbon::parse($scan->scan_date_time ?? Carbon::now())->format('H:i')
             ])));
@@ -674,9 +725,11 @@ class OrderDeliveryController extends Controller
             })->get();
 
         $totalOrdered = $orderItems->sum('quantity');
-        $orderId2s = $orderItems->pluck('order_id2')->filter()->unique()->implode(', ');
+        $orderId2s = $orderItems->pluck('order_id2')->filter(function ($id) use ($orderId) {
+            return trim((string)$id) !== trim((string)$orderId);
+        })->unique()->implode(', ');
         $firstItem = $orderItems->first();
-        $productName = $product ? $product->product_name : ($firstItem ? $firstItem->item_name : 'Unknown Item');
+        $productName = $product ? $product->product_name : ($firstItem ? $firstItem->item_name : "Unknown Item: $ean");
 
         // Status Logic
         $remaining = max(0, $totalOrdered - $totalScanned);
@@ -687,6 +740,9 @@ class OrderDeliveryController extends Controller
         $totalExpectedOrder = OrderItem::where('order_id', $orderId)->sum('quantity');
         $totalScannedOrder = OrderScan::where('order_id', $orderId)->where('deactivated', false)->sum('units');
         $progressPercent = $totalExpectedOrder > 0 ? min(100, ($totalScannedOrder / $totalExpectedOrder) * 100) : 0;
+
+        // Detect EAN Missing: if the stored ean_code equals the product_id (VareNummer used as EAN fallback)
+        $eanMissing = (!empty($sku) && !empty($trueEan) && strval($trueEan) == strval($sku));
 
         return [
             'product_name' => $productName,
@@ -701,8 +757,42 @@ class OrderDeliveryController extends Controller
             'order_id2' => $orderId2s,
             'your_reference' => $orderItems->pluck('your_reference')->filter()->unique()->implode(', '),
             'ordered_by' => $orderItems->pluck('ordered_by')->filter()->unique()->implode(', '),
-            'order_price' => $orderItems->first() ? $orderItems->first()->price : 0
+            'order_price' => $orderItems->first() ? $orderItems->first()->price : 0,
+            'ean_missing' => $eanMissing,
         ];
+    }
+
+    /**
+     * Update the EAN code for a product (when EAN was missing, i.e. EAN == VareNummer).
+     */
+    public function updateEan(Request $request)
+    {
+        $request->validate([
+            'product_id' => 'required',
+            'new_ean'    => 'required|string|max:64',
+        ]);
+
+        $productId = trim((string)$request->product_id);
+        $newEan    = trim((string)$request->new_ean);
+
+        // Find product by product_id (VareNummer)
+        $product = Product::where('product_id', $productId)->first();
+
+        if (!$product) {
+            return response()->json(['success' => false, 'message' => 'Product not found']);
+        }
+
+        // Verify it still has the missing-EAN situation
+        if ((string)$product->ean_code !== (string)$product->product_id && !empty($product->ean_code)) {
+            // EAN was already updated — allow anyway if staff insists
+        }
+
+        $product->ean_code = $newEan;
+        $product->save();
+
+        Log::info("EAN updated for product {$productId}: new EAN = {$newEan}");
+
+        return response()->json(['success' => true, 'new_ean' => $newEan]);
     }
 
     public function closeOrder(Request $request)
@@ -720,7 +810,27 @@ class OrderDeliveryController extends Controller
         $deviations = $this->getDeviations($request->order_id);
         $hasDeviations = !empty($deviations);
 
-        $order->status = $hasDeviations ? 'Done with ERR' : 'Completed';
+        // Check for Missing EANs
+        $hasMissingEans = false;
+        $allScans = OrderScan::where('order_id', $request->order_id)->where('deactivated', false)->get();
+        foreach ($allScans as $scan) {
+            $product = Product::where('ean_code', $scan->ean_code)->orWhere('product_id', $scan->ean_code)->first();
+            if ($product && !empty($product->product_id) && !empty($product->ean_code)) {
+                if (trim((string)$product->ean_code) === trim((string)$product->product_id)) {
+                    $hasMissingEans = true;
+                    break;
+                }
+            }
+        }
+
+        if ($hasDeviations || $hasMissingEans) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Please fix all scanning errors (Over / Under / Unknown Scan / Missing EAN) before finishing the session.'
+            ]);
+        }
+
+        $order->status = 'Completed';
         $order->staff = $request->staff;
         $order->note = $request->note;
         if ($request->has('planned_delivery') && $request->planned_delivery) {
@@ -802,6 +912,61 @@ class OrderDeliveryController extends Controller
             ->first();
 
         return response()->json(['latest_scan_id' => $latestScan ? $latestScan->id : 0]);
+    }
+
+    /**
+     * Return the globally latest scan (any order) as enriched JSON — for mobile-global polling.
+     */
+    public function globalLatestScan()
+    {
+        $latestScan = OrderScan::where('deactivated', false)
+            ->orderBy('updated_at', 'desc')
+            ->first();
+
+        if (!$latestScan) {
+            return response()->json(['success' => true, 'has_scan' => false]);
+        }
+
+        $state = $this->getProductState($latestScan->order_id, $latestScan->ean_code);
+
+        return response()->json(array_merge([
+            'success'    => true,
+            'has_scan'   => true,
+            'scan_id'    => $latestScan->id,
+            'order_id'   => $latestScan->order_id,
+            'units'      => $latestScan->units,
+            'updated_at' => $latestScan->updated_at ? $latestScan->updated_at->timestamp : 0,
+            'timestamp'  => Carbon::parse($latestScan->scan_date_time)->format('H:i'),
+        ], $state));
+    }
+
+    /**
+     * Return the latest scan state for an order as JSON (used by mobile for cross-device sync).
+     */
+    public function latestScanState($orderId)
+    {
+        $latestScan = OrderScan::where('order_id', $orderId)
+            ->where('deactivated', false)
+            ->orderBy('updated_at', 'desc')
+            ->first();
+
+        if (!$latestScan) {
+            return response()->json([
+                'success' => true,
+                'has_scan' => false,
+                'scan_id' => null,
+            ]);
+        }
+
+        $state = $this->getProductState($orderId, $latestScan->ean_code);
+
+        return response()->json(array_merge([
+            'success'   => true,
+            'has_scan'  => true,
+            'scan_id'   => $latestScan->id,
+            'units'     => $latestScan->units,
+            'timestamp' => Carbon::parse($latestScan->scan_date_time)->format('H:i'),
+        ], $state));
     }
 
     public function mobileGlobal()

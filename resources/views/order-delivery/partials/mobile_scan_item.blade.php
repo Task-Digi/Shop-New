@@ -7,6 +7,7 @@ $remaining = max(0, $ordered - $scannedSoFar);
 $statusText = $diff == 0 ? 'COMPLETE' : ($diff > 0 ? 'OVER' : 'UNDER');
 $statusColor = $diff == 0 ? '#22c55e' : ($diff > 0 ? '#ef4444' : '#2563eb');
 $errorStatus = abs($diff) > 0 ? 'error' : 'ok';
+$eanMissing = !empty($scan->sku) && !empty($scan->ean_code) && strval($scan->ean_code) == strval($scan->sku);
 @endphp
 <div class="history-item-minimal"
     id="mobile-scan-{{ $scan->id }}"
@@ -30,20 +31,27 @@ $errorStatus = abs($diff) > 0 ? 'error' : 'ok';
             <div class="item-meta-minimal mt-1">
                 EAN: {{ $scan->ean_code }} @if($scan->sku) / VareNr.: {{ $scan->sku }} @endif
             </div>
+            @if($eanMissing)
+            <div class="ean-missing-wrapper" style="display: flex; justify-content: center; margin-top: 4px;">
+                <div class="ean-missing-tag" style="background: #fefce8; border: 1.5px solid #facc15; border-radius: 50px; padding: 2px 8px; font-size: 0.65rem; font-weight: 800; color: #a16207; text-transform: uppercase;">
+                    &#9888; EAN MISSING &ndash; Using VareNR
+                </div>
+            </div>
+            @endif
         </div>
 
         <div class="metrics-grid mb-3">
             <div class="metric-box">
                 <span class="metric-label">Ordered</span>
-                <span class="metric-val row-ordered-val">{{ $ordered }}</span>
+                <span class="metric-val row-ordered-val" data-ean="{{ $scan->ean_code }}">{{ $ordered }}</span>
             </div>
             <div class="metric-box">
                 <span class="metric-label">Scanned</span>
-                <span class="metric-val row-scanned-val">{{ $scannedSoFar }}</span>
+                <span class="metric-val row-scanned-val" data-ean="{{ $scan->ean_code }}">{{ $scannedSoFar }}</span>
             </div>
             <div class="metric-box">
                 <span class="metric-label">Rest</span>
-                <span class="metric-val remaining row-remaining-val">{{ $remaining }}</span>
+                <span class="metric-val remaining row-remaining-val" data-ean="{{ $scan->ean_code }}">{{ $remaining }}</span>
             </div>
             <div class="metric-box">
                 <span class="metric-label">#</span>

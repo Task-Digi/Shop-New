@@ -313,12 +313,15 @@
     <script>
         window.ScanConfig = {
             orderId: "{{ $order->order_id }}",
+            isMobileView: true,
             csrfToken: document.querySelector('meta[name="csrf-token"]').getAttribute('content'),
             routes: {
                 scan: "{{ route('order-delivery.scan') }}",
                 delete: "{{ route('order-delivery.delete-scan') }}",
                 update: "{{ route('order-delivery.update-units') }}",
+                updateExact: "{{ route('order-delivery.update-exact') }}",
                 matchOrder: "{{ route('order-delivery.match-order') }}",
+                latestScan: "/order-delivery/{{ $order->order_id }}/latest-scan",
                 sync: "/order-delivery/sync/"
             },
             pusher: {
@@ -331,26 +334,95 @@
 
         // Disable Quagga/Camera functions if called by JS (safety placeholder)
         window.toggleCamera = function() {};
-    </script>
-    <script src="{{ asset('js/scan_system.js') }}"></script>
-
-    <!-- Auto-focus keep-alive -->
-    <script>
-        // Force focus back to input if lost, unless user is selecting text (Disabled for mobile specifically to prevent keyboard popup)
-        const input = document.getElementById('eanInput');
-        document.addEventListener('click', function(e) {
-            // Only auto-focus on desktop devices (width >= 768px)
-            if (window.innerWidth >= 768 && e.target.tagName !== 'INPUT' && !e.target.closest('button')) {
-                input.focus();
-            }
-        });
-
         // Prevent zoom on double tap
         document.addEventListener('dblclick', function(event) {
             event.preventDefault();
         }, {
             passive: false
         });
+    </script>
+
+    <script src="{{ asset('js/scan_system.js') }}?v={{ time() }}"></script>
+
+    <!-- ─── POLLING SYNC for order-specific mobile view ──────────────────── -->
+    <script>
+        (function() {
+            const orderId = "{{ $order->order_id }}";
+            const pollUrl = '/order-delivery/' + orderId + '/latest-scan';
+
+            let _lastScanId  = {{ $latestScan ? $latestScan->id : 'null' }};
+            let _lastUnits   = {{ $latestScan ? $latestScan->units : 'null' }};
+
+            function buildCard(d) {
+                const statusColor = d.status === 'COMPLETE' ? '#22c55e'
+                                  : d.status === 'OVER'     ? '#ef4444' : '#2563eb';
+                return `<div class="history-item-minimal" id="mobile-scan-${d.scan_id}"
+                              data-ean="${d.ean_code}" data-scan-status="scanned">
+                    <div class="item-data" style="width:100%;">
+                        <div class="d-flex justify-content-end align-items-start w-100 mb-1">
+                            <span class="status-badge-mobile"
+                                  style="color:white;background:${statusColor};font-size:0.85rem;">${d.status}</span>
+                        </div>
+                        <div class="text-center mb-2">
+                            <div style="font-size:1.1rem;" class="fw-800 item-name-minimal">${d.product_name}</div>
+                            <div class="item-meta-minimal mt-1">EAN: ${d.ean_code}${d.product_id ? ' / VareNr.: '+d.product_id : ''}</div>
+                        </div>
+                            <div class="metrics-grid mb-3">
+                                <div class="metric-box"><span class="metric-label">Ordered</span><span class="metric-val row-ordered-val" data-ean="${d.ean_code}">${d.ordered}</span></div>
+                                <div class="metric-box"><span class="metric-label">Scanned</span><span class="metric-val row-scanned-val" data-ean="${d.ean_code}">${d.scanned}</span></div>
+                                <div class="metric-box"><span class="metric-label">Rest</span><span class="metric-val remaining row-remaining-val" data-ean="${d.ean_code}">${d.remaining}</span></div>
+                                <div class="metric-box"><span class="metric-label">#</span><span class="metric-val units-val" id="mq-${d.scan_id}">${d.units}</span></div>
+                            </div>
+                            <div class="d-flex justify-content-center align-items-center gap-4">
+                                <button type="button" class="qty-btn-minimal fw-800"
+                                        style="color:#2563eb;background:#eff6ff;border-radius:8px;font-size:1rem;padding:0 10px;"
+                                        onclick="matchOrderScans(${d.scan_id})">#OK</button>
+                                <div class="qty-pill-minimal">
+                                    <button type="button" class="qty-btn-minimal" onclick="updateUnits(${d.scan_id},-1)">−</button>
+                                    <input type="number" inputmode="numeric" class="qty-input-minimal qty-input-${d.scan_id}"
+                                           id="mobile-qty-input-${d.scan_id}" value="${d.units}"
+                                           onchange="updateUnitsExact(${d.scan_id},this.value)"
+                                           style="width:50px;text-align:center;font-weight:800;font-size:1.2rem;border:none;background:transparent;padding:0;margin:0 5px;color:#1e293b;outline:none;">
+                                    <button type="button" class="qty-btn-minimal text-success" onclick="updateUnits(${d.scan_id},1)">+</button>
+                                </div>
+                            <button class="btn-delete-action shadow-sm" onclick="deleteScan(${d.scan_id})">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                </div>`;
+            }
+
+            async function pollOrderLatest() {
+                try {
+                    const res  = await fetch(pollUrl);
+                    const data = await res.json();
+                    if (!data.success) return;
+
+                    if (!data.has_scan) {
+                        if (_lastScanId !== null) {
+                            _lastScanId = null; _lastUnits = null;
+                            const list = document.getElementById('mobileHistoryList');
+                            if (list) list.innerHTML = '<div class="text-center text-muted mt-5"><p>No scans yet.</p></div>';
+                        }
+                        return;
+                    }
+
+                    if (data.scan_id !== _lastScanId || data.units !== _lastUnits) {
+                        _lastScanId = data.scan_id;
+                        _lastUnits  = data.units;
+                        const list = document.getElementById('mobileHistoryList');
+                        if (list) list.innerHTML = buildCard(data);
+                    }
+                } catch(e) { /* network hiccup, try next time */ }
+            }
+
+            // Fire immediately then every 2s
+            pollOrderLatest();
+            setInterval(pollOrderLatest, 2000);
+        })();
     </script>
 
 </body>

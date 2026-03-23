@@ -10,7 +10,7 @@
                 <div class="card shadow-sm border-0">
                     <div class="card-body p-5">
                         <h1 class="h3 mb-2 text-dark fw-bold">Timesheet Lønnsrapport</h1>
-                        <p class="text-muted mb-4 small">Last opp Tamigo CSV-eksport for å generere STEG 1 og STEG 2 rapporter.</p>
+    
 
                         @if (session('error'))
                         <div class="alert alert-danger border-0 shadow-sm mb-4">
@@ -33,17 +33,7 @@
                             </button>
                         </form>
 
-                        <div class="mt-5 pt-4 border-top">
-                            <h6 class="fw-bold text-dark small mb-3">Informasjon om output:</h6>
-                            <div class="d-flex align-items-start mb-2">
-                                <div class="bg-primary bg-opacity-10 text-primary rounded-circle p-1 me-2" style="width: 20px; height: 20px; font-size: 10px; display: flex; align-items: center; justify-content: center;">1</div>
-                                <p class="small text-muted mb-0"><strong>STEG 1</strong> — daglige detaljer per ansatt</p>
-                            </div>
-                            <div class="d-flex align-items-start">
-                                <div class="bg-primary bg-opacity-10 text-primary rounded-circle p-1 me-2" style="width: 20px; height: 20px; font-size: 10px; display: flex; align-items: center; justify-content: center;">2</div>
-                                <p class="small text-muted mb-0"><strong>STEG 2</strong> — sammendrag per ansatt</p>
-                            </div>
-                        </div>
+                        
                     </div>
                 </div>
             </div>

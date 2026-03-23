@@ -286,13 +286,16 @@
     <script>
         window.ScanConfig = {
             orderId: "{{ $order ? $order->order_id : '' }}",
+            isMobileView: true,
             isGlobal: true,
             csrfToken: document.querySelector('meta[name="csrf-token"]').getAttribute('content'),
             routes: {
                 scan: "{{ route('order-delivery.scan') }}",
                 delete: "{{ route('order-delivery.delete-scan') }}",
                 update: "{{ route('order-delivery.update-units') }}",
+                updateExact: "{{ route('order-delivery.update-exact') }}",
                 matchOrder: "{{ route('order-delivery.match-order') }}",
+                latestScan: "{{ $order ? '/order-delivery/' . $order->order_id . '/latest-scan' : '' }}",
                 sync: "/order-delivery/sync/"
             },
             pusher: {
@@ -302,23 +305,138 @@
                 env: "{{ config('app.env') }}"
             }
         };
-
         window.toggleCamera = function() {};
     </script>
-    <script src="{{ asset('js/scan_system.js') }}"></script>
+    <script src="{{ asset('js/scan_system.js') }}?v={{ time() }}"></script>
 
     <script>
-        const input = document.getElementById('eanInput');
+        // ─── GUARANTEED REAL-TIME SYNC VIA POLLING ───────────────────────────
+        // Polls /order-delivery/global-latest-scan every 2 seconds.
+        // When the latest scan changes, the card is instantly re-rendered.
+        // This works REGARDLESS of Pusher delivering events correctly.
+
+        let _lastKnownScanId   = null;
+        let _lastKnownUpdatedAt = 0;
+        let _pollActive        = true;
+
+        // Nothing pre-loaded — first poll always renders
+        @if($latestScan)
+        _lastKnownScanId    = {{ $latestScan->id }};
+        _lastKnownUpdatedAt = {{ $latestScan->updated_at ? $latestScan->updated_at->timestamp : 0 }};
+        @endif
+
+        function renderMobileCard(data) {
+            const list = document.getElementById('mobileHistoryList');
+            if (!list) return;
+
+            const statusColor = data.status === 'COMPLETE' ? '#22c55e'
+                              : data.status === 'OVER'     ? '#ef4444' : '#2563eb';
+
+            // Update order ID header
+            const header = document.getElementById('displayOrderId');
+            if (header) header.textContent = 'ORDER #' + data.order_id;
+
+            list.innerHTML = `
+                <div class="history-item-minimal" id="mobile-scan-${data.scan_id}"
+                     data-ean="${data.ean_code}" data-scan-status="scanned">
+                    <div class="item-data" style="width:100%;">
+                        <div class="d-flex justify-content-end align-items-start w-100 mb-1">
+                            <span class="status-badge-mobile"
+                                  style="color:white; background:${statusColor}; font-size:0.85rem;">
+                                ${data.status}
+                            </span>
+                        </div>
+                        <div class="text-center mb-2">
+                            <div style="font-size:1.1rem;" class="fw-800 item-name-minimal">
+                                ${data.product_name}
+                            </div>
+                            <div class="item-meta-minimal mt-1">
+                                EAN: ${data.ean_code}${data.product_id ? ' / VareNr.: ' + data.product_id : ''}
+                            </div>
+                            ${(data.ean_missing || (data.product_id && data.ean_code && String(data.ean_code) == String(data.product_id))) ? `
+                            <div class="ean-missing-wrapper" style="justify-content: center;">
+                                <div class="ean-missing-tag" style="background: #fefce8; border: 1.5px solid #facc15; border-radius: 50px; padding: 2px 8px; font-size: 0.65rem; font-weight: 800; color: #a16207; text-transform: uppercase;">
+                                    &#9888; EAN MISSING &ndash; Using VareNR
+                                </div>
+                            </div>
+                            ` : ''}
+                        </div>
+                        <div class="metrics-grid mb-3">
+                            <div class="metric-box">
+                                <span class="metric-label">Ordered</span>
+                                <span class="metric-val row-ordered-val" data-ean="${data.ean_code}">${data.ordered}</span>
+                            </div>
+                            <div class="metric-box">
+                                <span class="metric-label">Scanned</span>
+                                <span class="metric-val row-scanned-val" data-ean="${data.ean_code}">${data.scanned}</span>
+                            </div>
+                            <div class="metric-box">
+                                <span class="metric-label">Rest</span>
+                                <span class="metric-val remaining row-remaining-val" data-ean="${data.ean_code}">${data.remaining}</span>
+                            </div>
+                            <div class="metric-box">
+                                <span class="metric-label">#</span>
+                                <span class="metric-val units-val" id="mq-${data.scan_id}">${data.units}</span>
+                            </div>
+                        </div>
+                        <div class="d-flex justify-content-center align-items-center gap-4">
+                            <button type="button" class="qty-btn-minimal fw-800"
+                                    style="color:#2563eb;background:#eff6ff;border-radius:8px;font-size:1rem;padding:0 10px;"
+                                    onclick="matchOrderScans(${data.scan_id})">#OK</button>
+                            <div class="qty-pill-minimal">
+                                <button type="button" class="qty-btn-minimal"
+                                        onclick="updateUnits(${data.scan_id}, -1)">−</button>
+                                <input type="number" inputmode="numeric" class="qty-input-minimal qty-input-${data.scan_id}"
+                                       id="mobile-qty-input-${data.scan_id}"
+                                       value="${data.units}"
+                                       onchange="updateUnitsExact(${data.scan_id}, this.value)"
+                                       style="width:50px;text-align:center;font-weight:800;font-size:1.2rem;border:none;background:transparent;padding:0;margin:0 5px;color:#1e293b;outline:none;">
+                                <button type="button" class="qty-btn-minimal text-success"
+                                        onclick="updateUnits(${data.scan_id}, 1)">+</button>
+                            </div>
+                            <button class="btn-delete-action shadow-sm"
+                                    onclick="deleteScan(${data.scan_id})">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
+                                     stroke="currentColor" stroke-width="2">
+                                    <path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3
+                                             0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                </div>`;
+        }
+
+        async function pollGlobalLatest() {
+            if (!_pollActive) return;
+            try {
+                const res  = await fetch('/order-delivery/global-latest-scan');
+                const data = await res.json();
+
+                if (!data.success || !data.has_scan) return;
+
+                const serverUpdatedAt = data.updated_at || 0;
+                if (data.scan_id !== _lastKnownScanId || serverUpdatedAt !== _lastKnownUpdatedAt) {
+                    _lastKnownScanId    = data.scan_id;
+                    _lastKnownUpdatedAt = serverUpdatedAt;
+                    renderMobileCard(data);
+                }
+            } catch (e) {}
+        }
+
+        // Start polling immediately and every 2 seconds
+        pollGlobalLatest();
+        setInterval(pollGlobalLatest, 2000);
+    </script>
+
+    <script>
         document.addEventListener('click', function(e) {
-            if (window.innerWidth >= 768 && e.target.tagName !== 'INPUT' && !e.target.closest('button')) {
+            const input = document.getElementById('eanInput');
+            if (input && window.innerWidth >= 768 && e.target.tagName !== 'INPUT' && !e.target.closest('button')) {
                 input.focus();
             }
         });
-        document.addEventListener('dblclick', function(event) {
-            event.preventDefault();
-        }, {
-            passive: false
-        });
+        document.addEventListener('dblclick', function(e) { e.preventDefault(); }, { passive: false });
     </script>
 
 </body>

@@ -878,6 +878,63 @@
             background-color: #fef08a;
             /* Subtle yellow highlight on hover to show it's selectable */
         }
+
+        /* EAN Missing Styling matches provided image */
+        .ean-missing-wrapper {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-top: 4px;
+        }
+
+        .ean-missing-tag {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            background: #fefce8;
+            border: 1.5px solid #facc15;
+            border-radius: 50px;
+            padding: 2px 8px;
+            font-size: 0.65rem;
+            font-weight: 800;
+            color: #a16207;
+            text-transform: uppercase;
+            letter-spacing: 0.02em;
+        }
+
+        .btn-add-ean {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            background: white;
+            border: 1.5px solid #facc15;
+            border-radius: 50px;
+            padding: 2px 8px;
+            font-size: 0.65rem;
+            font-weight: 800;
+            color: #a16207;
+            text-transform: uppercase;
+            transition: all 0.2s;
+            cursor: pointer;
+            text-decoration: none;
+        }
+
+        .btn-add-ean:hover {
+            background: #fefce8;
+            transform: translateY(-1px);
+        }
+
+        @keyframes pulseWarn {
+
+            0%,
+            100% {
+                opacity: 1;
+            }
+
+            50% {
+                opacity: 0.7;
+            }
+        }
     </style>
 </head>
 
@@ -1053,7 +1110,7 @@
                                     $statusText = $diff == 0 ? 'COMPLETE' : ($diff > 0 ? 'OVER' : 'UNDER');
                                     $statusColor = $diff == 0 ? '#22c55e' : ($diff > 0 ? '#ef4444' : '#2563eb');
                                     @endphp
-                                    <tr id="scan-{{ $latestScan->id }}" class="history-row latest-scan-row scan-row-{{ $latestScan->id }}" data-ean="{{ $latestScan->ean_code }}">
+                                    <tr id="scan-{{ $latestScan->id }}" class="history-row latest-scan-row scan-row-{{ $latestScan->id }}" data-ean="{{ $latestScan->ean_code }}" data-ean-missing="{{ ($latestScan->sku && $latestScan->ean_code && trim((string)$latestScan->ean_code) === trim((string)$latestScan->sku)) ? 1 : 0 }}" data-product-id="{{ $latestScan->sku }}">
                                         <td class="text-muted fw-600 col-time" style="font-size: 0.8rem;">
                                             {{ $latestScan->scan_date_time ? \Carbon\Carbon::parse($latestScan->scan_date_time)->format('H:i:s') : '--:--:--' }}
                                         </td>
@@ -1063,12 +1120,22 @@
                                                 EAN: <span class="selectable-ean">{{ $latestScan->ean_code }}</span>
                                                 @if($latestScan->sku) / VareNr.: {{ $latestScan->sku }} @endif
                                             </div>
+                                            @if(!empty($latestScan->sku) && !empty($latestScan->ean_code) && strval($latestScan->ean_code) == strval($latestScan->sku))
+                                            <div class="ean-missing-wrapper">
+                                                <div class="ean-missing-tag">
+                                                    &#9888; EAN MISSING &ndash; Using VareNR
+                                                </div>
+                                                <button class="btn-add-ean" data-sku="{{ $latestScan->sku }}" data-name="{{ $latestScan->product_name }}" onclick="addEanCode(this.dataset.sku, this.dataset.name)">
+                                                    + ADD EAN
+                                                </button>
+                                            </div>
+                                            @endif
                                         </td>
                                         <td class="row-ordered-val col-ordered fw-600 text-secondary" data-ean="{{ $latestScan->ean_code }}">{{ $ordered }}</td>
                                         <td class="row-scanned-val col-scanned fw-700 text-dark" data-ean="{{ $latestScan->ean_code }}">{{ $scannedSoFar }}</td>
                                         <td class="row-remaining-val col-rest fw-700 text-success" data-ean="{{ $latestScan->ean_code }}">{{ $remaining }}</td>
                                         <td class="col-qty">
-                                            <span class="badge bg-light text-secondary border-0 fw-700 p-1" style="font-size: 0.75rem;">{{ $latestScan->units }}</span>
+                                            <span class="badge bg-light text-secondary border-0 fw-700 p-1 units-val" style="font-size: 0.75rem;">{{ $latestScan->units }}</span>
                                         </td>
                                         <td class="col-status">
                                             <span class="status-badge-modern" style="background: {{ $statusColor }}; color: white; padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 800;">
@@ -1133,11 +1200,14 @@
                                 $isVirtual = isset($scan->is_virtual) && $scan->is_virtual;
                                 @endphp
 
+                                @php $rowEanMissing = !$isVirtual && !empty($scan->sku) && !empty($scan->ean_code) && strval($scan->ean_code) == strval($scan->sku); @endphp
                                 <tr id="{{ $isVirtual ? 'virtual-' . $index : 'scan-' . $scan->id }}"
                                     class="history-row {{ $isVirtual ? 'opacity-75' : 'scan-row-' . $scan->id }} @if($index === 0 && !$isVirtual) latest-scan-row @endif"
                                     data-scan-status="{{ $isVirtual ? 'missing' : 'scanned' }}"
                                     data-error-status="{{ $errorStatus }}"
-                                    data-ean="{{ $scan->ean_code }}">
+                                    data-ean="{{ $scan->ean_code }}"
+                                    data-ean-missing="{{ $rowEanMissing ? 1 : 0 }}"
+                                    data-product-id="{{ $scan->sku }}">
 
                                     <td class="text-muted fw-600 col-time" style="font-size: 0.8rem;">
                                         {{ $scan->scan_date_time ? \Carbon\Carbon::parse($scan->scan_date_time)->format('H:i:s') : '--:--:--' }}
@@ -1159,12 +1229,22 @@
                                             @if($scan->ordered_by) | By: <span class="text-dark fw-600">{{ $scan->ordered_by }}</span> @endif
                                         </div>
                                         @endif
+                                        @if($rowEanMissing)
+                                        <div class="ean-missing-wrapper">
+                                            <div class="ean-missing-tag">
+                                                &#9888; EAN MISSING &ndash; Using VareNR
+                                            </div>
+                                            <button class="btn-add-ean" data-sku="{{ $scan->sku }}" data-name="{{ $scan->product_name }}" onclick="addEanCode(this.dataset.sku, this.dataset.name)">
+                                                + ADD EAN
+                                            </button>
+                                        </div>
+                                        @endif
                                     </td>
                                     <td class="row-ordered-val col-ordered fw-600 text-secondary" data-ean="{{ $scan->ean_code }}">{{ $ordered }}</td>
                                     <td class="row-scanned-val col-scanned fw-700 text-dark" data-ean="{{ $scan->ean_code }}">{{ $scannedSoFar }}</td>
                                     <td class="row-remaining-val col-rest fw-700 text-success" data-ean="{{ $scan->ean_code }}">{{ $remaining }}</td>
                                     <td class="col-qty">
-                                        <span class="badge bg-light text-secondary border-0 fw-700 p-1" style="font-size: 0.75rem;">{{ $scan->units }}</span>
+                                        <span class="badge bg-light text-secondary border-0 fw-700 p-1 units-val" style="font-size: 0.75rem;">{{ $scan->units }}</span>
                                     </td>
                                     <td class="col-status">
                                         <span class="status-badge-modern" style="background: {{ $statusColor }}; color: white; padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 800;">
@@ -1219,7 +1299,8 @@
                         updateExact: "{{ route('order-delivery.update-exact') }}",
                         matchOrder: "{{ route('order-delivery.match-order') }}",
                         sync: "/order-delivery/sync/",
-                        close: "{{ route('order-delivery.close') }}"
+                        close: "{{ route('order-delivery.close') }}",
+                        updateEan: "{{ route('order-delivery.update-ean') }}"
                     },
                     pusher: {
                         key: "{{ config('broadcasting.connections.pusher.key') }}",
@@ -1232,7 +1313,7 @@
                 // Initialize last scan ID
                 currentLastScanId = @json($latestScanId);
             </script>
-            <script src="{{ asset('js/scan_system.js') }}"></script>
+            <script src="{{ asset('js/scan_system.js') }}?v={{ time() }}"></script>
 </body>
 
 </html>

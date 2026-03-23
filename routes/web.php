@@ -94,8 +94,8 @@ Route::post('/get-latest-crm-id', [ReportController::class, 'getLatestCrmId']);
 Route::prefix('order-delivery')->group(function () {
     Route::get('/', [OrderDeliveryController::class, 'index'])->name('order-delivery.index');
     Route::get('/mobile-global', [OrderDeliveryController::class, 'mobileGlobal'])->name('order-delivery.mobile-global');
+    Route::get('/global-latest-scan', [OrderDeliveryController::class, 'globalLatestScan'])->name('order-delivery.global-latest-scan');
     Route::post('/import', [OrderDeliveryController::class, 'import'])->name('order-delivery.import');
-    Route::get('/{orderId}', [OrderDeliveryController::class, 'show'])->name('order-delivery.show');
     Route::post('/scan', [OrderDeliveryController::class, 'scan'])->name('order-delivery.scan');
     Route::post('/view-product', [OrderDeliveryController::class, 'viewProduct'])->name('order-delivery.view-product');
     Route::post('/update-units', [OrderDeliveryController::class, 'updateUnits'])->name('order-delivery.update-units');
@@ -104,8 +104,11 @@ Route::prefix('order-delivery')->group(function () {
     Route::post('/update-price', [OrderDeliveryController::class, 'updateProductPrice'])->name('order-delivery.update-price');
     Route::post('/delete-scan', [OrderDeliveryController::class, 'deleteScan'])->name('order-delivery.delete-scan');
     Route::post('/close', [OrderDeliveryController::class, 'closeOrder'])->name('order-delivery.close');
+    Route::post('/update-ean', [OrderDeliveryController::class, 'updateEan'])->name('order-delivery.update-ean');
     Route::get('/{orderId}/mobile', [OrderDeliveryController::class, 'mobile'])->name('order-delivery.mobile');
     Route::get('/{orderId}/sync', [OrderDeliveryController::class, 'sync'])->name('order-delivery.sync');
+    Route::get('/{orderId}/latest-scan', [OrderDeliveryController::class, 'latestScanState'])->name('order-delivery.latest-scan');
+    Route::get('/{orderId}', [OrderDeliveryController::class, 'show'])->name('order-delivery.show');
     Route::delete('/{orderId}', [OrderDeliveryController::class, 'deleteOrder'])->name('order-delivery.delete');
 });
 

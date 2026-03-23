@@ -17,7 +17,7 @@
         body,
         html {
             background-color: var(--bg-body);
-            font-family: var(--font-family);
+            font-family: 'Inter', sans-serif;
             overflow-x: hidden;
             max-width: 100%;
         }
@@ -204,8 +204,8 @@
                             @csrf
                             <div class="row align-items-center">
                                 <div class="col-md-9">
-                                    <label for="order_file" class="form-label font-weight-bold mb-0">Select Supplier Order File (CSV/TXT)</label>
-                                    <input type="file" name="order_file" class="form-control form-control-modern mt-2" id="order_file" required>
+                                    <label for="order_file" class="form-label font-weight-bold mb-0">Select Supplier Order File (Excel/CSV/TXT)</label>
+                                    <input type="file" name="order_file" class="form-control form-control-modern mt-2" id="order_file" accept=".csv, .txt, .xls, .xlsx" required>
                                 </div>
                                 <div class="col-md-3 text-end">
                                     <button type="submit" class="btn btn-modern-primary w-100 mt-4">Upload File</button>
@@ -312,8 +312,8 @@
                             @csrf
                             <input type="hidden" name="target_order_id" id="target_order_id_input">
                             <div class="mb-3">
-                                <label for="append_order_file" class="form-label fw-bold" style="font-size: 0.85rem;">Select CSV</label>
-                                <input type="file" name="order_file" class="form-control form-control-sm" id="append_order_file" required>
+                                <label for="append_order_file" class="form-label fw-bold" style="font-size: 0.85rem;">Select Input File (Excel/CSV)</label>
+                                <input type="file" name="order_file" class="form-control form-control-sm" id="append_order_file" accept=".csv, .txt, .xls, .xlsx" required>
                             </div>
                             <button type="submit" class="btn text-white w-100" style="background-color: #f97316; font-weight: 600; padding: 8px; border-radius: 8px;">Upload & Append</button>
                         </form>
@@ -386,7 +386,7 @@
             });
 
             var channel = pusher.subscribe("{{ config('app.env') }}.order.global");
-            channel.bind('scan.updated', function(data) {
+            channel.bind('scan-event', function(data) {
                 if (data && data.action === 'reload_list') {
                     var hasModal = document.querySelectorAll('.modal.show').length > 0;
                     var isTyping = document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement.id === 'searchInput' && document.activeElement.value !== '';

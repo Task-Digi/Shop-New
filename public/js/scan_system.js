@@ -55,6 +55,91 @@
 
     // --- Pusher Integration ---
 
+    // Track which scan IDs were recently self-initiated (to skip echo-back events for those)
+    const _selfInitiatedScanIds = new Set();
+
+    function markSelfInitiated(scanId) {
+        if (scanId) {
+            _selfInitiatedScanIds.add(String(scanId));
+            // Clear this scan from the set after 4s (enough time for Pusher round-trip)
+            setTimeout(() => _selfInitiatedScanIds.delete(String(scanId)), 4000);
+        }
+    }
+
+    function isSelfInitiated(data) {
+        // For scan events without scan_id (new scan), check via a generic flag briefly
+        if (!data || !data.scan_id) return false;
+        return _selfInitiatedScanIds.has(String(data.scan_id));
+    }
+
+    // Mobile-specific: sync the displayed card with what the other device just did
+    function mobileRefreshFromServer(data) {
+        const orderId = (data && data.order_id) ? data.order_id : window.ScanConfig.orderId;
+
+        // ── DELETE EVENT ──────────────────────────────────────────────────────
+        // The deleted scan is gone — fetch the new latest from server
+        if (data && data.delete_scan) {
+            const deletedCard = document.getElementById('mobile-scan-' + data.scan_id);
+            if (deletedCard) deletedCard.remove();
+
+            fetch('/order-delivery/' + orderId + '/latest-scan')
+                .then(r => r.json())
+                .then(fresh => {
+                    const list = document.getElementById('mobileHistoryList');
+                    if (!list) return;
+                    if (!fresh.success || !fresh.has_scan) {
+                        list.innerHTML = '<div class="text-center text-muted mt-5" id="noScansPlaceholder"><p>No scans yet.</p><small>Scan an item to begin.</small></div>';
+                        setSyncStatus('active');
+                        return;
+                    }
+                    list.innerHTML = '';
+                    addNewScanToUI(fresh);
+                    setSyncStatus('active');
+                })
+                .catch(() => setSyncStatus('error'));
+            return;
+        }
+
+        // ── SCAN / UPDATE EVENT ───────────────────────────────────────────────
+        // We have full data from Pusher — use it directly (ZERO server round-trip)
+        if (data && data.scan_id && data.ean_code) {
+            const placeholder = document.getElementById('noScansPlaceholder');
+            if (placeholder) placeholder.remove();
+
+            const existingCard = document.getElementById('mobile-scan-' + data.scan_id);
+            if (existingCard) {
+                // Same scan already on screen — update values in-place
+                updateUIRow(data);
+            } else {
+                // Different scan was on screen — replace with the just-touched scan
+                const list = document.getElementById('mobileHistoryList');
+                if (list) list.innerHTML = '';
+                addNewScanToUI(data);
+            }
+            setSyncStatus('active');
+            return;
+        }
+
+        // ── FALLBACK: fetch from server if data is incomplete ─────────────────
+        fetch('/order-delivery/' + orderId + '/latest-scan')
+            .then(r => r.json())
+            .then(fresh => {
+                if (!fresh.success) return;
+                const list = document.getElementById('mobileHistoryList');
+                if (!fresh.has_scan) {
+                    if (list) list.innerHTML = '<div class="text-center text-muted mt-5"><p>No scans yet.</p><small>Scan an item to begin.</small></div>';
+                    setSyncStatus('active');
+                    return;
+                }
+                const placeholder = document.getElementById('noScansPlaceholder');
+                if (placeholder) placeholder.remove();
+                const existing = document.getElementById('mobile-scan-' + fresh.scan_id);
+                if (existing) { updateUIRow(fresh); } else { if (list) list.innerHTML = ''; addNewScanToUI(fresh); }
+                setSyncStatus('active');
+            })
+            .catch(() => setSyncStatus('error'));
+    }
+
     if (window.Pusher && window.ScanConfig && window.ScanConfig.pusher) {
         Pusher.logToConsole = false;
 
@@ -73,11 +158,23 @@
                 return;
             }
 
-            // Update UI elements based on EAN/Product ID
+            // MOBILE VIEW: sync card with what just happened
+            if (window.ScanConfig.isMobileView) {
+                if (isSelfInitiated(data)) {
+                    // This event was triggered by OUR own action on this exact scan —
+                    // the UI is already updated optimistically. Skip the echo.
+                    setSyncStatus('active');
+                    return;
+                }
+                // Remote event (from desktop or another device) → update mobile display
+                mobileRefreshFromServer(data);
+                return;
+            }
+
+            // DESKTOP VIEW: fine-grained DOM update
             updateUIRow(data);
 
-            // If it's a new scan, we might need to prepend to history
-            // But usually the backend handles the broadcast for all actions
+            // Prepend new scan row if not already in DOM
             if (data.scan_id && !document.getElementById('scan-' + data.scan_id) && !data.delete_scan) {
                 addNewScanToUI(data);
             }
@@ -94,6 +191,7 @@
         setSyncStatus('syncing');
     }
 
+
     // --- Scanner Logic ---
 
     window.processScan = function () {
@@ -109,29 +207,38 @@
         setSyncStatus('syncing');
 
         // 2. OPTIMISTIC UI: Find existing product info to show a pending row
-        const existingRow = document.querySelector(`[data-ean="${ean}"]`);
-        const pendingId = 'pending-' + Date.now();
+        const rowsWithEan = document.querySelectorAll(`[data-ean="${ean}"]`);
+        let foundName = null;
+        let foundOrdered = 0;
+        let foundScanned = 0;
 
+        rowsWithEan.forEach(row => {
+            const name = row.querySelector('.fw-800, .item-name-minimal')?.textContent;
+            if (name && name !== 'Scanning...' && !name.startsWith('Unknown')) {
+                foundName = name;
+            }
+            const ord = parseInt(row.querySelector('.row-ordered-val')?.textContent);
+            if (!isNaN(ord)) foundOrdered = ord;
+            const sca = parseInt(row.querySelector('.row-scanned-val')?.textContent);
+            if (!isNaN(sca)) foundScanned = sca;
+        });
+
+        const pendingId = 'pending-' + Date.now();
         let optimisticData = {
             scan_id: pendingId,
             ean_code: ean,
-            product_name: 'Scanning...',
+            product_name: foundName || 'Scanning...',
             product_id: '',
-            ordered: 0,
-            scanned: 0,
-            remaining: 0,
+            ordered: foundOrdered || 0,
+            scanned: foundScanned + 1,
+            remaining: Math.max(0, foundOrdered - (foundScanned + 1)),
             units: 1,
             status: 'PENDING',
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             optimistic: true
         };
 
-        if (existingRow) {
-            optimisticData.product_name = existingRow.querySelector('.fw-800')?.textContent || 'Scanning...';
-            optimisticData.ordered = parseInt(document.querySelector(`.row-ordered-val[data-ean="${ean}"]`)?.textContent) || 0;
-            const currentScanned = parseInt(document.querySelector(`.row-scanned-val[data-ean="${ean}"]`)?.textContent) || 0;
-            optimisticData.scanned = currentScanned + 1;
-            optimisticData.remaining = Math.max(0, optimisticData.ordered - optimisticData.scanned);
+        if (foundName) {
             const diff = optimisticData.scanned - optimisticData.ordered;
             optimisticData.status = diff === 0 ? 'COMPLETE' : (diff > 0 ? 'OVER' : 'UNDER');
         }
@@ -153,6 +260,8 @@
             .then(res => res.json())
             .then(data => {
                 if (data.success) {
+                    // Mark this scan as self-initiated so mobile ignores the echo
+                    markSelfInitiated(data.scan_id);
                     // This will either adopt the pending row or add a new one if needed
                     addNewScanToUI(data);
                     updateUIRow(data);
@@ -177,42 +286,79 @@
             });
     };
 
+    let pendingChanges = {};
+    let debounceTimers = {};
+
     window.updateUnits = function (scanId, change) {
         const row = document.getElementById('scan-' + scanId) || document.getElementById('mobile-scan-' + scanId);
         if (!row) return;
 
+        // Mark as self-initiated so mobile Pusher echo for this scan is ignored
+        markSelfInitiated(scanId);
+
         // OPTIMISTIC UPDATE: Calculate values immediately from DOM
         const ean = row.getAttribute('data-ean');
-        const unitsElem = row.querySelector('.qty-val-minimal') || row.querySelector('.qty-input-' + scanId);
-        const scannedElem = document.querySelector('.row-scanned-val[data-ean="' + ean + '"]');
-        const orderedElem = document.querySelector('.row-ordered-val[data-ean="' + ean + '"]');
+        const unitsElem = row.querySelector('.qty-val-minimal') || 
+                         row.querySelector('.qty-input-' + scanId) ||
+                         row.querySelector('.qty-input-minimal') ||
+                         row.querySelector('#mobile-qty-input-' + scanId) ||
+                         row.querySelector('.qty-val');
+        
+        const scannedElems = document.querySelectorAll('.row-scanned-val[data-ean="' + ean + '"]');
+        const orderedElems = document.querySelectorAll('.row-ordered-val[data-ean="' + ean + '"]');
+        const scannedElem = scannedElems[0];
+        const orderedElem = orderedElems[0];
 
-        if (unitsElem && scannedElem && orderedElem) {
+        if (unitsElem) {
             const currentUnits = parseInt(unitsElem.value || unitsElem.textContent) || 0;
-            const currentScanned = parseInt(scannedElem.textContent) || 0;
-            const ordered = parseInt(orderedElem.textContent) || 0;
-
             const newUnits = Math.max(0, currentUnits + change);
             const actualChange = newUnits - currentUnits;
-            const newScanned = currentScanned + actualChange;
-            const newRemaining = Math.max(0, ordered - newScanned);
-            const diff = newScanned - ordered;
-            const status = diff === 0 ? 'COMPLETE' : (diff > 0 ? 'OVER' : 'UNDER');
 
-            // Apply optimistic UI
-            updateUIRow({
-                ean_code: ean,
-                scan_id: scanId,
-                units: newUnits,
-                scanned: newScanned,
-                ordered: ordered,
-                remaining: newRemaining,
-                status: status,
-                optimistic: true
-            });
+            // Update units display immediately (optimistic)
+            if (unitsElem.tagName === 'INPUT') {
+                unitsElem.value = newUnits;
+            } else {
+                unitsElem.textContent = newUnits;
+            }
+
+            // Update totals if elements exist
+            if (scannedElem && orderedElem) {
+                const currentScanned = parseInt(scannedElem.textContent) || 0;
+                const ordered = parseInt(orderedElem.textContent) || 0;
+                const newScanned = currentScanned + actualChange;
+                const newRemaining = Math.max(0, ordered - newScanned);
+                const diff = newScanned - ordered;
+                const status = diff === 0 ? 'COMPLETE' : (diff > 0 ? 'OVER' : 'UNDER');
+
+                updateUIRow({
+                    ean_code: ean,
+                    scan_id: scanId,
+                    units: newUnits,
+                    scanned: newScanned,
+                    ordered: ordered,
+                    remaining: newRemaining,
+                    status: status,
+                    optimistic: true
+                });
+            }
         }
 
+        // Aggregate changes
+        if (!pendingChanges[scanId]) {
+            pendingChanges[scanId] = 0;
+        }
+        pendingChanges[scanId] += change;
+
         setSyncStatus('syncing');
+
+        const aggregatedChange = pendingChanges[scanId];
+        pendingChanges[scanId] = 0; // reset
+
+        if (aggregatedChange === 0) {
+            setSyncStatus('active');
+            return;
+        }
+
         fetch(window.ScanConfig.routes.update, {
             method: 'POST',
             headers: {
@@ -221,7 +367,7 @@
             },
             body: JSON.stringify({
                 scan_id: scanId,
-                change: change
+                change: aggregatedChange
             })
         })
             .then(res => res.json())
@@ -248,35 +394,53 @@
         const row = document.getElementById('scan-' + scanId) || document.getElementById('mobile-scan-' + scanId);
         if (!row) return;
 
-        // OPTIMISTIC UPDATE: Calculate values immediately from DOM
+        // Mark as self-initiated so mobile Pusher echo for this scan is ignored
+        markSelfInitiated(scanId);
+
+        // OPTIMISTIC UPDATE
         const ean = row.getAttribute('data-ean');
-        const unitsElem = row.querySelector('.qty-val-minimal') || row.querySelector('.qty-input-' + scanId);
-        const scannedElem = document.querySelector('.row-scanned-val[data-ean="' + ean + '"]');
-        const orderedElem = document.querySelector('.row-ordered-val[data-ean="' + ean + '"]');
+        const unitsElem = row.querySelector('.qty-val-minimal') || 
+                         row.querySelector('.qty-input-' + scanId) ||
+                         row.querySelector('.qty-input-minimal') ||
+                         row.querySelector('#mobile-qty-input-' + scanId) ||
+                         row.querySelector('.qty-val');
+        
+        const scannedElems = document.querySelectorAll('.row-scanned-val[data-ean="' + ean + '"]');
+        const orderedElems = document.querySelectorAll('.row-ordered-val[data-ean="' + ean + '"]');
+        const scannedElem = scannedElems[0];
+        const orderedElem = orderedElems[0];
 
-        if (unitsElem && scannedElem && orderedElem) {
-            const currentUnits = parseInt(unitsElem.value || unitsElem.textContent) || 0;
-            const currentScanned = parseInt(scannedElem.textContent) || 0;
-            const ordered = parseInt(orderedElem.textContent) || 0;
-
+        if (unitsElem) {
             const newUnits = parseInt(val) || 0;
+            const currentUnits = parseInt(unitsElem.value || unitsElem.textContent) || 0;
             const actualChange = newUnits - currentUnits;
-            const newScanned = currentScanned + actualChange;
-            const newRemaining = Math.max(0, ordered - newScanned);
-            const diff = newScanned - ordered;
-            const status = diff === 0 ? 'COMPLETE' : (diff > 0 ? 'OVER' : 'UNDER');
 
-            // Apply optimistic UI
-            updateUIRow({
-                ean_code: ean,
-                scan_id: scanId,
-                units: newUnits,
-                scanned: newScanned,
-                ordered: ordered,
-                remaining: newRemaining,
-                status: status,
-                optimistic: true
-            });
+            // Update display
+            if (unitsElem.tagName === 'INPUT') {
+                unitsElem.value = newUnits;
+            } else {
+                unitsElem.textContent = newUnits;
+            }
+
+            if (scannedElem && orderedElem) {
+                const currentScanned = parseInt(scannedElem.textContent) || 0;
+                const ordered = parseInt(orderedElem.textContent) || 0;
+                const newScanned = currentScanned + actualChange;
+                const newRemaining = Math.max(0, ordered - newScanned);
+                const diff = newScanned - ordered;
+                const status = diff === 0 ? 'COMPLETE' : (diff > 0 ? 'OVER' : 'UNDER');
+
+                updateUIRow({
+                    ean_code: ean,
+                    scan_id: scanId,
+                    units: newUnits,
+                    scanned: newScanned,
+                    ordered: ordered,
+                    remaining: newRemaining,
+                    status: status,
+                    optimistic: true
+                });
+            }
         }
 
         setSyncStatus('syncing');
@@ -307,6 +471,9 @@
     };
 
     window.deleteScan = function (scanId) {
+        // Mark as self-initiated so mobile Pusher echo is ignored
+        markSelfInitiated(scanId);
+
         Swal.fire({
             title: 'Delete Scan Entry?',
             text: "Are you sure you want to delete this scan entry?",
@@ -317,6 +484,71 @@
             confirmButtonText: 'Yes, delete it!'
         }).then((result) => {
             if (result.isConfirmed) {
+                // OPTIMISTIC DELETE UI: removing the row immediately
+                const row = document.getElementById('scan-' + scanId) || document.getElementById('mobile-scan-' + scanId);
+                let ean = '';
+                let units = 0;
+                if (row) {
+                    ean = row.getAttribute('data-ean');
+                    const unitsElem = row.querySelector('.qty-val-minimal') || 
+                                     row.querySelector('.qty-input-' + scanId) ||
+                                     row.querySelector('.qty-input-minimal') ||
+                                     row.querySelector('#mobile-qty-input-' + scanId);
+                    if (unitsElem) units = parseInt(unitsElem.value || unitsElem.textContent) || 0;
+
+                    // Optimistic update of totals before server responds
+                    const scannedElems = document.querySelectorAll('.row-scanned-val[data-ean="' + ean + '"]');
+                    const orderedElems = document.querySelectorAll('.row-ordered-val[data-ean="' + ean + '"]');
+                    const scannedElem = scannedElems[0];
+                    const orderedElem = orderedElems[0];
+                    
+                    if (scannedElem && orderedElem) {
+                        const currentScanned = parseInt(scannedElem.textContent) || 0;
+                        const ordered = parseInt(orderedElem.textContent) || 0;
+                        const newScanned = Math.max(0, currentScanned - units);
+                        const newRemaining = Math.max(0, ordered - newScanned);
+                        const diff = newScanned - ordered;
+                        const status = diff === 0 ? 'COMPLETE' : (diff > 0 ? 'OVER' : 'UNDER');
+
+                        // Fake a data object for updateUIRow to update totals
+                        updateUIRow({
+                            ean_code: ean,
+                            scanned: newScanned,
+                            ordered: ordered,
+                            remaining: newRemaining,
+                            status: status,
+                            optimistic: true
+                        });
+                    }
+                }
+
+                removeScanFromUI(scanId);
+
+                // Centered success message — appears instantly, no modal conflict
+                Swal.fire({
+                    position: 'center',
+                    icon: 'success',
+                    title: 'Deleted!',
+                    html: '<span style="font-size:1rem;color:#64748b;">The scan entry has been removed.</span>',
+                    showConfirmButton: false,
+                    timer: 1800,
+                    timerProgressBar: true,
+                    customClass: {
+                        popup: 'swal-delete-success-popup',
+                        title: 'swal-delete-success-title',
+                        icon: 'swal-delete-success-icon'
+                    },
+                    didOpen: (popup) => {
+                        popup.style.borderRadius = '20px';
+                        popup.style.padding = '30px 40px';
+                        popup.style.boxShadow = '0 20px 60px rgba(0,0,0,0.15)';
+                        const title = popup.querySelector('.swal2-title');
+                        if (title) { title.style.fontSize = '1.6rem'; title.style.fontWeight = '800'; title.style.color = '#1e293b'; }
+                        const icon = popup.querySelector('.swal2-icon');
+                        if (icon) { icon.style.borderColor = '#22c55e'; icon.style.color = '#22c55e'; }
+                    }
+                });
+
                 setSyncStatus('syncing');
                 fetch(window.ScanConfig.routes.delete, {
                     method: 'POST',
@@ -331,21 +563,51 @@
                     .then(res => res.json())
                     .then(data => {
                         if (data.success) {
-                            removeScanFromUI(scanId);
-                            updateUIRow(data);
-                            Swal.fire({
-                                icon: 'success',
-                                title: 'Deleted!',
-                                text: 'The entry has been removed.',
-                                timer: 1500,
-                                showConfirmButton: false
-                            });
+                            updateUIRow(data); // Final sync with server truth
                         }
                     })
                     .catch(err => console.error('Delete scan error:', err))
                     .finally(() => setSyncStatus('active'));
             }
         });
+    };
+
+    window.matchOrderScans = function (scanId) {
+        if (!window.ScanConfig.routes.matchOrder) {
+            console.error('MatchOrder route missing');
+            return;
+        }
+
+        const row = document.getElementById('scan-' + scanId) || document.getElementById('mobile-scan-' + scanId);
+        if (!row) return;
+
+        // Mark as self-initiated so mobile Pusher echo is ignored
+        markSelfInitiated(scanId);
+
+        setSyncStatus('syncing');
+        fetch(window.ScanConfig.routes.matchOrder, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-TOKEN': window.ScanConfig.csrfToken
+            },
+            body: JSON.stringify({
+                scan_id: scanId
+            })
+        })
+            .then(res => res.json())
+            .then(data => {
+                if (data.success) {
+                    updateUIRow(data); // Final sync
+                } else if (data.message) {
+                    Swal.fire('Error', data.message, 'error');
+                }
+            })
+            .catch(err => {
+                console.error('Match error:', err);
+                setSyncStatus('error');
+            })
+            .finally(() => setSyncStatus('active'));
     };
 
     // --- UI Helpers ---
@@ -358,12 +620,22 @@
             // Find instances of this scan row
             const desktopRows = document.querySelectorAll('tr.scan-row-' + data.scan_id);
             const mobileRows = document.querySelectorAll('div.scan-row-' + data.scan_id);
-            const mobileQtyVals = document.querySelectorAll('.mobile-qty-val-' + data.scan_id);
-            const qtyInputs = document.querySelectorAll('.qty-input-' + data.scan_id);
+            const mobileQtyVals = document.querySelectorAll(
+                '.mobile-qty-val-' + data.scan_id + ', ' +
+                '#mobile-qty-display-' + data.scan_id + ', ' +
+                '#mobile-qty-val-' + data.scan_id + ', ' +
+                '#mq-' + data.scan_id
+            );
+            const qtyInputs = document.querySelectorAll(
+                '.qty-input-' + data.scan_id + ', ' +
+                '#mobile-qty-input-' + data.scan_id
+            );
 
             desktopRows.forEach(row => {
-                const qtyBadge = row.querySelector('.col-qty .badge');
-                if (qtyBadge) qtyBadge.textContent = data.units;
+                const qtyBadge = row.querySelector('.col-qty .units-val, .col-qty .badge');
+                if (qtyBadge && data.units !== undefined) {
+                    qtyBadge.textContent = data.units;
+                }
 
                 // MOVE TO TOP: If it's not already in the latestScanRow, move it there
                 const latestTbody = document.getElementById('latestScanRow');
@@ -405,11 +677,11 @@
             });
 
             qtyInputs.forEach(input => {
-                input.value = data.units;
+                if (data.units !== undefined) input.value = data.units;
             });
 
             mobileQtyVals.forEach(el => {
-                el.textContent = data.units;
+                if (data.units !== undefined) el.textContent = data.units;
 
                 // For mobile items that aren't the same as scanRows (different structure)
                 const mobileItem = el.closest('.history-item-minimal');
@@ -445,6 +717,12 @@
 
         const rows = document.querySelectorAll('tr[data-ean="' + data.ean_code + '"], .history-item-minimal[data-ean="' + data.ean_code + '"]');
         rows.forEach(row => {
+            // Update name if it was generic
+            const nameEl = row.querySelector('.fw-800, .item-name-minimal');
+            if (nameEl && (nameEl.textContent === 'Scanning...' || nameEl.textContent.startsWith('Unknown')) && data.product_name && !data.optimistic) {
+                nameEl.textContent = data.product_name;
+            }
+
             const badge = row.querySelector('.status-badge-modern, .status-badge-mobile');
             if (badge) {
                 badge.textContent = data.status;
@@ -470,36 +748,29 @@
     }
 
     function addNewScanToUI(data) {
+        if (!data.scan_id) return;
+
         const historyTable = document.getElementById('scanHistory');
         const latestScanRow = document.getElementById('latestScanRow');
         const latestSection = document.getElementById('latestScanSection');
         const mobileList = document.getElementById('mobileHistoryList');
 
-        if (!data.scan_id) return;
-        if (latestSection) latestSection.style.display = 'block';
+        // Prevent Duplicate Rows for the same Scan ID (e.g. from both Pusher and Fetch)
+        if (document.getElementById('scan-' + data.scan_id) || document.getElementById('mobile-scan-' + data.scan_id)) {
+            updateUIRow(data); // Just update if already exists
+            return;
+        }
 
+        if (latestSection) latestSection.style.display = 'block';
         resetInactivityTimer();
 
-        // Check if this is a real data arrival and if we have a pending row to "adopt"
+        // Remove Pending/Optimistic Rows for this EAN when real data arrives
         if (!data.optimistic) {
-            const pendingRow = document.querySelector(`.history-row.opacity-50[data-ean="${data.ean_code}"]`);
-            if (pendingRow) {
-                const pendingId = pendingRow.id.replace('scan-', '');
-                pendingRow.id = 'scan-' + data.scan_id;
-                pendingRow.classList.remove('scan-row-' + pendingId, 'opacity-50');
-                pendingRow.classList.add('scan-row-' + data.scan_id);
-
-                // Also handle mobile if it exists
-                const pendingMobile = document.getElementById('mobile-scan-' + pendingId);
-                if (pendingMobile) {
-                    pendingMobile.id = 'mobile-scan-' + data.scan_id;
-                    pendingMobile.classList.remove('scan-row-' + pendingId, 'opacity-50');
-                    pendingMobile.classList.add('scan-row-' + data.scan_id);
-                }
-
-                updateUIRow(data);
-                return;
-            }
+            const pendingRows = document.querySelectorAll(`.history-row.opacity-50[data-ean="${data.ean_code}"]`);
+            pendingRows.forEach(p => p.remove());
+            
+            const pendingMobiles = document.querySelectorAll(`.history-item-minimal.opacity-50[data-ean="${data.ean_code}"]`);
+            pendingMobiles.forEach(p => p.remove());
         }
 
         const isPending = String(data.scan_id).startsWith('pending-');
@@ -522,14 +793,24 @@
                     <div class="fw-800 text-dark">${data.product_name}</div>
                     <div class="text-muted" style="font-size: 0.75rem;">
                         EAN: <span class="selectable-ean">${data.ean_code}</span>
-                        ${data.product_id ? ' / SKU: ' + data.product_id : ''}
+                        ${data.product_id ? ' / VareNr.: ' + data.product_id : ''}
                     </div>
+                    ${(data.ean_missing || (data.product_id && data.ean_code && String(data.ean_code) == String(data.product_id))) ? `
+                    <div class="ean-missing-wrapper">
+                        <div class="ean-missing-tag">
+                            &#9888; EAN MISSING &ndash; Using VareNR
+                        </div>
+                        <button class="btn-add-ean" onclick="addEanCode('${data.product_id}', '${data.product_name.replace(/'/g, "\\'")}')">
+                            + ADD EAN
+                        </button>
+                    </div>
+                    ` : ''}
                 </td>
                 <td class="row-ordered-val col-ordered fw-600 text-secondary" data-ean="${data.ean_code}">${data.ordered}</td>
                 <td class="row-scanned-val col-scanned fw-700 text-dark" data-ean="${data.ean_code}">${data.scanned}</td>
                 <td class="row-remaining-val col-rest fw-700 text-success" data-ean="${data.ean_code}">${data.remaining}</td>
                 <td class="col-qty">
-                    <span class="badge bg-light text-secondary border-0 fw-700 p-1" style="font-size: 0.75rem;">${data.units || 1}</span>
+                    <span class="badge bg-light text-secondary border-0 fw-700 p-1 units-val" style="font-size: 0.75rem;">${data.units || 1}</span>
                 </td>
                 <td class="col-status">
                     <span class="status-badge-modern" style="background: ${statusColor}; color: white; padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 800;">
@@ -561,15 +842,58 @@
             document.querySelectorAll('#mobileHistoryList .latest-scan-row').forEach(el => el.classList.remove('latest-scan-row'));
             const mobileHtml = `
                 <div class="history-item-minimal scan-row-${data.scan_id} latest-scan-row ${isPending ? 'opacity-50' : ''}" id="mobile-scan-${data.scan_id}" data-scan-status="scanned" data-error-status="${data.status === 'COMPLETE' ? 'ok' : 'error'}" data-ean="${data.ean_code}">
-                    <div class="item-data" style="flex-grow: 1;">
-                        <span class="item-name-minimal">${data.product_name}</span>
-                        <div class="item-meta-minimal">${data.timestamp || '--:--'} | ${data.ean_code}</div>
-                    </div>
-                    <div class="d-flex align-items-center gap-2">
-                        <div class="qty-pill-minimal ${isPending ? 'invisible' : ''}">
-                            <button class="qty-btn-minimal" onclick="updateUnits(${data.scan_id}, -1)">−</button>
-                            <span class="qty-val-minimal mobile-qty-val-${data.scan_id}">${data.units || 1}</span>
-                            <button class="qty-btn-minimal text-success" onclick="updateUnits(${data.scan_id}, 1)">+</button>
+                    <div class="item-data" style="width: 100%;">
+                        <div class="d-flex justify-content-end align-items-start w-100 mb-1">
+                            <span class="status-badge-mobile" style="color: white; background: ${statusColor}; font-size: 0.7rem;">${data.status}</span>
+                        </div>
+
+                        <div class="text-center mb-2">
+                            <div style="font-size: 1.1rem; justify-content: center;" class="fw-800 item-name-minimal d-flex align-items-center flex-wrap gap-1">
+                                ${data.product_name}
+                                ${data.order_id2 ? `<span class="badge bg-light text-secondary border" style="font-size: 0.65rem;" title="Original Order List">${data.order_id2}</span>` : ''}
+                            </div>
+                            <div class="item-meta-minimal mt-1">
+                                EAN: ${data.ean_code} ${data.product_id ? ' / VareNr.: ' + data.product_id : ''}
+                            </div>
+                            ${(data.ean_missing || (data.product_id && data.ean_code && String(data.ean_code) == String(data.product_id))) ? `
+                            <div style="display:flex; align-items:center; justify-content:center; gap:6px; background:#fff7ed; border:2px solid #fed7aa; border-radius:8px; padding:5px 10px; margin-top:6px; font-size:0.75rem; font-weight:700; color:#c2410c;">
+                                &#9888; EAN Code MISSING &ndash; Found Varenummer
+                            </div>
+                            ` : ''}
+                        </div>
+
+                        <div class="metrics-grid mb-3">
+                            <div class="metric-box">
+                                <span class="metric-label">Ordered</span>
+                                <span class="metric-val row-ordered-val" data-ean="${data.ean_code}">${data.ordered}</span>
+                            </div>
+                            <div class="metric-box">
+                                <span class="metric-label">Scanned</span>
+                                <span class="metric-val row-scanned-val" data-ean="${data.ean_code}">${data.scanned}</span>
+                            </div>
+                            <div class="metric-box">
+                                <span class="metric-label">Rest</span>
+                                <span class="metric-val remaining row-remaining-val" data-ean="${data.ean_code}">${data.remaining}</span>
+                            </div>
+                            <div class="metric-box">
+                                <span class="metric-label">#</span>
+                                <span class="metric-val qty-val-minimal" id="mobile-qty-display-${data.scan_id}">${data.units || 1}</span>
+                            </div>
+                        </div>
+
+                        <div class="d-flex justify-content-center align-items-center gap-4 ${isPending ? 'invisible' : ''}">
+                            <button type="button" class="qty-btn-minimal fw-800" style="color: #2563eb; background: #eff6ff; border-radius: 8px; font-size: 1rem; padding: 0 10px;" onclick="matchOrderScans(${data.scan_id})">#OK</button>
+                            <div class="qty-pill-minimal">
+                                <button type="button" class="qty-btn-minimal" onclick="updateUnits(${data.scan_id}, -1)">−</button>
+                                <span class="qty-val-minimal" id="mobile-qty-val-${data.scan_id}" style="display: none;">${data.units || 1}</span>
+                                <input type="number" inputmode="numeric" class="qty-input-minimal" id="mobile-qty-input-${data.scan_id}" value="${data.units || 1}" onchange="updateUnitsExact(${data.scan_id}, this.value)" style="width: 50px; text-align: center; font-weight: 800; font-size: 1.2rem; border: none; background: transparent; padding: 0; margin: 0 5px; color: #1e293b; outline: none; -moz-appearance: textfield;">
+                                <button type="button" class="qty-btn-minimal text-success" onclick="updateUnits(${data.scan_id}, 1)">+</button>
+                            </div>
+                            <button class="btn-delete-action shadow-sm" onclick="deleteScan(${data.scan_id})">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6" />
+                                </svg>
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -660,18 +984,25 @@
 
         // Build the HTML for the PDF
         let tableRows = '';
+        const latestRows = document.querySelectorAll('#latestScanRow tr');
         const historyRows = document.querySelectorAll('#scanHistory tr:not(.opacity-75)'); // Scanned items
         const missingRows = document.querySelectorAll('#scanHistory tr.opacity-75'); // Ordered but not scanned
 
-        const allRows = [...historyRows, ...missingRows];
+        const allRows = [...latestRows, ...historyRows, ...missingRows];
 
         allRows.forEach(row => {
+            // Skip "No scans registered yet." row
+            if (row.querySelector('td') && row.querySelector('td').getAttribute('colspan') === '8') {
+                return;
+            }
+
             const name = row.querySelector('.col-product .fw-800')?.textContent || 'Unknown';
             const ean = row.querySelector('.selectable-ean')?.textContent || '';
             const ordered = row.querySelector('.col-ordered')?.textContent || '0';
             const scanned = row.querySelector('.col-scanned')?.textContent || '0';
             const rest = row.querySelector('.col-rest')?.textContent || '0';
-            const status = row.querySelector('.status-badge-modern')?.textContent.trim() || '';
+            const statusNode = row.querySelector('.status-badge-modern');
+            const status = statusNode ? statusNode.textContent.trim() : '';
 
             tableRows += `
                 <tr>
@@ -723,7 +1054,7 @@
 
         const opt = {
             margin: 0.5,
-            filename: `Reception_Report_Order_#${orderId}.pdf`,
+            filename: `Reception_Report_Order_${orderId}.pdf`,
             image: { type: 'jpeg', quality: 0.98 },
             html2canvas: { scale: 2 },
             jsPDF: { unit: 'in', format: 'letter', orientation: 'portrait' }
@@ -738,6 +1069,81 @@
                 console.error('PDF generation error:', err);
                 setSyncStatus('error');
             });
+    };
+
+    // --- EAN Update Logic ---
+    window.addEanCode = function (productId, productName) {
+        Swal.fire({
+            title: 'Add EAN Code',
+            html: `
+                <div style="text-align: left; margin-bottom: 10px;">
+                    <small class="text-muted">Product:</small><br>
+                    <strong>${productName}</strong><br>
+                    <small class="text-muted">Missing EAN for VareNummer: <strong>${productId}</strong></small>
+                </div>
+                <input type="text" id="swal-new-ean" class="swal2-input" placeholder="Scan or type new EAN" autocomplete="off">
+            `,
+            focusConfirm: false,
+            showCancelButton: true,
+            confirmButtonText: 'Save EAN',
+            cancelButtonText: 'Cancel',
+            confirmButtonColor: '#2563eb',
+            didOpen: () => {
+                const input = document.getElementById('swal-new-ean');
+                if (input) {
+                    input.focus();
+                }
+            },
+            preConfirm: () => {
+                const newEan = document.getElementById('swal-new-ean').value.trim();
+                if (!newEan) {
+                    Swal.showValidationMessage('Please enter an EAN code');
+                    return false;
+                }
+                return newEan;
+            }
+        }).then((result) => {
+            if (result.isConfirmed) {
+                const newEan = result.value;
+                setSyncStatus('syncing');
+
+                fetch(window.ScanConfig.routes.updateEan, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-TOKEN': window.ScanConfig.csrfToken
+                    },
+                    body: JSON.stringify({
+                        product_id: productId,
+                        new_ean: newEan
+                    })
+                })
+                .then(res => res.json())
+                .then(data => {
+                    if (data.success) {
+                        Swal.fire({
+                            icon: 'success',
+                            title: 'EAN Updated!',
+                            text: 'The correct EAN has been saved for this product.',
+                            timer: 1500,
+                            showConfirmButton: false
+                        }).then(() => {
+                            // Reload to reflect new state
+                            window.location.reload();
+                        });
+                    } else {
+                        Swal.fire('Error', data.message || 'Failed to update EAN', 'error');
+                    }
+                })
+                .catch(err => {
+                    console.error('Update EAN error:', err);
+                    Swal.fire('Error', 'Network error while updating EAN', 'error');
+                })
+                .finally(() => {
+                    setSyncStatus('active');
+                });
+            }
+        });
     };
 
     // --- Init ---
@@ -772,14 +1178,65 @@
                     return;
                 }
 
+                // --- Validation for errors ---
+                // "overs", "unders", "unknown scans" (all of these are caught by data-error-status="error")
+                // Make sure to only look inside the relevant container to avoid duplicate counts,
+                // but checking document is fine since we just need to know if > 0.
+                const errorRows = document.querySelectorAll('.history-row[data-error-status="error"], .history-item-minimal[data-error-status="error"]');
+                const cleanErrorRows = Array.from(errorRows).filter(row => row.style.display !== 'none'); // if any filtering happens, though they are always in DOM
+                const hasErrors = errorRows.length > 0;
+                
+                const missingEanRows = document.querySelectorAll('.history-row[data-ean-missing="1"], .history-item-minimal[data-ean-missing="1"]');
+                const hasMissingEan = missingEanRows.length > 0;
+
+                if (hasErrors || hasMissingEan) {
+                    Swal.fire({
+                        position: 'center',
+                        html: `
+                            <div style="text-align:center; padding: 10px 0;">
+                                <div style="width:72px;height:72px;background:#fee2e2;border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;">
+                                    <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                                </div>
+                                <div style="font-size:1.5rem;font-weight:800;color:#1e293b;margin-bottom:10px;">Cannot Close Session</div>
+                                <div style="font-size:0.95rem;color:#64748b;line-height:1.6;">Please fix all scanning errors<br><strong style="color:#ef4444;">Over / Under / Unknown Scan / Missing EAN</strong><br>before finishing the session.</div>
+                            </div>
+                        `,
+                        showConfirmButton: true,
+                        confirmButtonText: 'Got it',
+                        confirmButtonColor: '#ef4444',
+                        customClass: { popup: 'swal-custom-popup', confirmButton: 'swal-custom-btn' },
+                        didOpen: (popup) => {
+                            popup.style.borderRadius = '24px';
+                            popup.style.padding = '30px 36px';
+                            popup.style.boxShadow = '0 25px 60px rgba(239,68,68,0.15)';
+                        }
+                    });
+                    return;
+                }
+
                 Swal.fire({
-                    title: 'Archive Session?',
-                    text: 'Are you sure you want to finish and archive this session?',
-                    icon: 'question',
+                    position: 'center',
+                    html: `
+                        <div style="text-align:center; padding: 10px 0;">
+                            <div style="width:72px;height:72px;background:#eff6ff;border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;">
+                                <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                            </div>
+                            <div style="font-size:1.5rem;font-weight:800;color:#1e293b;margin-bottom:10px;">Archive Session?</div>
+                            <div style="font-size:0.95rem;color:#64748b;line-height:1.6;">Are you sure you want to<br><strong style="color:#2563eb;">finish and archive</strong> this session?<br>This action cannot be undone.</div>
+                        </div>
+                    `,
                     showCancelButton: true,
+                    confirmButtonText: 'Yes, finish it!',
+                    cancelButtonText: 'Cancel',
                     confirmButtonColor: '#2563eb',
-                    cancelButtonColor: '#64748b',
-                    confirmButtonText: 'Yes, finish it!'
+                    cancelButtonColor: '#94a3b8',
+                    reverseButtons: true,
+                    customClass: { popup: 'swal-custom-popup' },
+                    didOpen: (popup) => {
+                        popup.style.borderRadius = '24px';
+                        popup.style.padding = '30px 36px';
+                        popup.style.boxShadow = '0 25px 60px rgba(37,99,235,0.15)';
+                    }
                 }).then((result) => {
                     if (result.isConfirmed) {
                         setSyncStatus('syncing');
@@ -800,13 +1257,48 @@
                             .then(data => {
                                 if (data.success) {
                                     Swal.fire({
-                                        icon: 'success',
-                                        title: 'Success!',
-                                        text: 'Order session archived successfully!',
+                                        position: 'center',
+                                        html: `
+                                            <div style="text-align:center; padding: 10px 0;">
+                                                <div style="width:72px;height:72px;background:#dcfce7;border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;">
+                                                    <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2.5"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                                                </div>
+                                                <div style="font-size:1.5rem;font-weight:800;color:#1e293b;margin-bottom:10px;">Session Archived!</div>
+                                                <div style="font-size:0.95rem;color:#64748b;">Order session archived successfully.</div>
+                                            </div>
+                                        `,
                                         showConfirmButton: false,
-                                        timer: 2000
+                                        timer: 2200,
+                                        timerProgressBar: true,
+                                        customClass: { popup: 'swal-custom-popup' },
+                                        didOpen: (popup) => {
+                                            popup.style.borderRadius = '24px';
+                                            popup.style.padding = '30px 36px';
+                                            popup.style.boxShadow = '0 25px 60px rgba(34,197,94,0.15)';
+                                        }
                                     }).then(() => {
                                         window.location.href = window.ScanConfig.routes.index || '/order-delivery';
+                                    });
+                                } else {
+                                    Swal.fire({
+                                        position: 'center',
+                                        html: `
+                                            <div style="text-align:center; padding: 10px 0;">
+                                                <div style="width:72px;height:72px;background:#fee2e2;border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;">
+                                                    <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                                                </div>
+                                                <div style="font-size:1.5rem;font-weight:800;color:#1e293b;margin-bottom:10px;">Cannot Close Session</div>
+                                                <div style="font-size:0.95rem;color:#64748b;">${data.message || 'An error occurred while closing.'}</div>
+                                            </div>
+                                        `,
+                                        confirmButtonText: 'OK',
+                                        confirmButtonColor: '#ef4444',
+                                        customClass: { popup: 'swal-custom-popup' },
+                                        didOpen: (popup) => {
+                                            popup.style.borderRadius = '24px';
+                                            popup.style.padding = '30px 36px';
+                                            popup.style.boxShadow = '0 25px 60px rgba(239,68,68,0.15)';
+                                        }
                                     });
                                 }
                             })
